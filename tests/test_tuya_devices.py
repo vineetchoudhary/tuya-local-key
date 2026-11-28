@@ -283,6 +283,19 @@ def test_device_dict_skips_missing_fields_and_empty_maps():
     assert data == {"name": "Unpaired Relay", "id": "sparse-1", "online": False}
 
 
+def test_device_dict_leaves_out_the_sdks_own_bookkeeping():
+    from tuya_sharing.device import CustomerDevice
+
+    # The SDK class defaults set_up to False, so every device used to show it.
+    device = CustomerDevice(id="plug-1", name="Plug")
+    assert "set_up" not in core.device_dict(device)
+
+    # Home Assistant, and the SDK's push channel, mark a device this way. Tuya never reports it.
+    device.set_up = True
+    assert "set_up" not in core.device_dict(device)
+    assert "set_up" not in core.web_dict(device)
+
+
 def test_web_dict_humanizes_times_and_keeps_raw_epochs():
     data = core.web_dict(demo_device(online=1))
 

@@ -973,6 +973,7 @@ def test_panel_shows_the_fields_the_table_leaves_out(page):
     assert field_value(page, "model") == PLUG.model
     assert field_value(page, "support_local") == "Yes"
     assert field_value(page, "asset_id") == "-"          # empty string, not "None"
+    assert page.locator("#panelBody dt[title='set_up']").count() == 0, "the SDK's own flag is not device data"
     assert page.locator("#rows tr.selected").count() == 1
 
 
@@ -1084,7 +1085,7 @@ def test_csv_export_keeps_the_fields_dropped_from_the_table(page, tmp_path):
     columns = set(rows[0])
     assert {"name", "id", "uuid", "local_key", "category", "ip", "time_zone",
             "create_time", "active_time"} <= columns
-    assert columns.isdisjoint({"status", "function", "status_range", "local_strategy", "epochs"})
+    assert columns.isdisjoint({"status", "function", "status_range", "local_strategy", "epochs", "set_up"})
     plug_row = next(r for r in rows if r["name"] == PLUG.name)
     assert plug_row["uuid"] == PLUG.uuid
     assert plug_row["local_key"] == PLUG.local_key      # export is never masked

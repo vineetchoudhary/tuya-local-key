@@ -945,6 +945,19 @@ def test_devices_survive_a_restart(webapp, monkeypatch):
     assert len(calls) == 1, "the stored list should serve the restart"
 
 
+def test_a_list_stored_by_an_older_version_loses_the_sdk_only_fields(webapp, monkeypatch):
+    calls = []
+    _serve_devices(webapp, monkeypatch, calls)
+    # 4.2 and earlier stored the SDK's own set_up flag as if Tuya had reported it.
+    monkeypatch.setattr(webapp.core, "web_dict", lambda d: {"name": d.name, "set_up": False, "sub": False})
+    assert webapp.app.test_client().get("/api/devices").json["devices"][0]["set_up"] is False
+
+    response = _restart(webapp).app.test_client().get("/api/devices")
+
+    assert response.json["devices"] == [{"name": "Kitchen Plug", "sub": False}]
+    assert len(calls) == 1, "the stored list is cleaned up, not refetched"
+
+
 def test_stored_devices_are_encrypted_at_rest(webapp, monkeypatch):
     _serve_devices(webapp, monkeypatch, [])
     webapp.app.test_client().get("/api/devices")

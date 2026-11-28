@@ -368,9 +368,14 @@ def g(device, attr, default=None):
 SCALAR_ATTRS = (
     "name", "id", "uuid", "local_key", "product_id", "product_name",
     "category", "model", "ip", "lat", "lon", "time_zone", "online", "sub",
-    "support_local", "set_up", "asset_id", "owner_id", "uid", "biz_type",
+    "support_local", "asset_id", "owner_id", "uid", "biz_type",
     "icon", "active_time", "create_time", "update_time",
 )
+
+# Bookkeeping the SDK keeps on a device for itself, not something Tuya reports.
+# set_up only marks a device for push subscription (Home Assistant sets it per
+# entity), so it would read "No" for every device here.
+SDK_ONLY_ATTRS = ("set_up",)
 
 # Timestamps (epoch seconds or milliseconds) that fmt_time() humanizes.
 TIME_ATTRS = ("active_time", "create_time", "update_time")
@@ -403,7 +408,7 @@ def device_dict(device):
     """
     data = {a: _plain(g(device, a)) for a in SCALAR_ATTRS if hasattr(device, a)}
     for key, value in sorted(vars(device).items()):
-        if key not in data and key not in SPEC_ATTRS:
+        if key not in data and key not in SPEC_ATTRS and key not in SDK_ONLY_ATTRS:
             data[key] = _plain(value)
     for attr in SPEC_ATTRS:
         value = g(device, attr)

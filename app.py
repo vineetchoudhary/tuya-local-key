@@ -195,6 +195,16 @@ def _load_persisted_cache():
     if _devices_cache is not None:
         return
     _devices_cache = device_cache.load(DEVICE_CACHE_FILE, DEVICE_CACHE_KEY_FILE)
+    _drop_sdk_only_fields(_devices_cache)
+
+
+def _drop_sdk_only_fields(cache):
+    """A list saved by 4.2 or earlier still carries the SDK's bookkeeping as device fields."""
+    devices = (cache or {}).get("body", {}).get("devices")
+    for device in devices if isinstance(devices, list) else []:
+        if isinstance(device, dict):
+            for field in core.SDK_ONLY_ATTRS:
+                device.pop(field, None)
 
 
 def _clear_devices_cache():

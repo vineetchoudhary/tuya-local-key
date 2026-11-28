@@ -44,6 +44,8 @@ def _plug():
         active_time=ACTIVE_TIME,
         update_time=UPDATE_TIME,
     )
+    # The SDK's own subscribe flag, as Home Assistant sets it. Not Tuya data:
+    # it must never reach the panel, the raw record or an export.
     device.set_up = True
     device.support_local = True
     device.status = {"switch_1": True, "cur_power": 812}

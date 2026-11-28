@@ -18,7 +18,7 @@ const FIELD_LABELS = {
   local_ip: "Local IP", protocol_version: "Protocol version", lan_status: "Status",
   lan_checked_at: "Last checked",
   support_local: "Local control", sub: "Sub-device", node_id: "Node ID",
-  gateway_id: "Gateway ID", set_up: "Set up", time_zone: "Time zone",
+  gateway_id: "Gateway ID", time_zone: "Time zone",
   lat: "Latitude", lon: "Longitude", uid: "User ID", owner_id: "Owner ID",
   asset_id: "Asset ID", biz_type: "Business type",
   create_time: "First paired", active_time: "Last paired", update_time: "Status updated",
@@ -27,7 +27,7 @@ const FIELD_LABELS = {
 // Anything Tuya returns that isn't listed here lands in "Other fields".
 const DETAIL_SECTIONS = [
   { title: "Identity", keys: ["name", "id", "uuid", "local_key", "category", "product_id", "product_name", "model", "icon"] },
-  { title: "Connectivity", keys: ["online", "ip", "support_local", "sub", "node_id", "gateway_id", "set_up", "time_zone", "lat", "lon"] },
+  { title: "Connectivity", keys: ["online", "ip", "support_local", "sub", "node_id", "gateway_id", "time_zone", "lat", "lon"] },
   { title: "Account", keys: ["uid", "owner_id", "asset_id", "biz_type"] },
   { title: "Timeline", keys: ["create_time", "active_time", "update_time"] },
 ];

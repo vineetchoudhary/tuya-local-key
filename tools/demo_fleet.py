@@ -93,7 +93,6 @@ def device(n):
         active_time=LAST_PAIRED,
         update_time=UPDATED - (n - 1) * UPDATE_STEP,
     )
-    d.set_up = True
     d.support_local = True
     d.status = {"switch_1": True, "countdown_1": 0, "cur_power": 812,
                 "cur_current": 3520, "cur_voltage": 2361, "add_ele": 1284}
