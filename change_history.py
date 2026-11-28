@@ -410,6 +410,7 @@ class HistoryStore:
         self._memory = self._empty = None
         self._memory_secret = os.urandom(32)
         self._maintenance_account = None
+        self._activated = None
         self._pending_delete = False
         self.error = None
         # Lasts for this process: nothing prunes, clears or rewrites the
@@ -984,14 +985,21 @@ class HistoryStore:
             raise HistoryError("history_save_failed") from None
 
     def activate(self, account):
-        """Resume retention after a restart without fetching from Tuya."""
+        """Resume retention after a restart without fetching from Tuya.
+
+        Every page load calls this. Only the first call for an account reads
+        the journal: the hourly timer it starts keeps retention going.
+        """
         if not self.enabled or not self.persist or self._config_error or not self.path.exists():
             return
         with self._lock:
+            if self._activated == account:
+                return
             self._maintenance_account = account
             try:
                 self.maintain()
                 _schedule_maintenance(self)
+                self._activated = account
             except HistoryError as error:
                 self.error = str(error)
 
@@ -1001,7 +1009,7 @@ class HistoryStore:
             if not self._paths_safe:
                 raise HistoryError("history_configuration")
             self._memory = self._empty = None
-            self._maintenance_account = None
+            self._maintenance_account = self._activated = None
             failed = False
             for path in (self.path, self.key_path):
                 try:

@@ -716,3 +716,43 @@ def test_structurally_invalid_decryptable_history_is_preserved_and_rejected(jour
     with pytest.raises(history.HistoryError, match="history_invalid"):
         cloud(store, [first], "retry")
     assert store.path.read_bytes() == ciphertext
+
+
+def test_page_loads_read_the_journal_once_for_an_account(journal, monkeypatch):
+    store, _ = journal
+    cloud(store, [device()], "first")
+    restarted = history.HistoryStore(store.path, store.key_path)
+    reads = []
+    read = restarted._read
+    monkeypatch.setattr(restarted, "_read", lambda account: reads.append(account) or read(account))
+
+    for _ in range(3):
+        restarted.activate(ACCOUNT)   # every page load
+    assert reads == [ACCOUNT], "retention resumed once: the hourly timer has it from there"
+
+    restarted.purge()   # a logout
+    cloud(restarted, [device()], "after a new login")
+    reads.clear()
+    restarted.activate(ACCOUNT)
+    restarted.activate(ACCOUNT)
+    assert reads == [ACCOUNT]
+
+
+def test_a_page_load_that_could_not_read_the_journal_tries_again(journal, monkeypatch):
+    store, _ = journal
+    cloud(store, [device()], "first")
+    restarted = history.HistoryStore(store.path, store.key_path)
+    maintain, attempts = restarted.maintain, []
+
+    def busy():
+        attempts.append("busy")
+        raise history.HistoryError("history_busy")
+
+    monkeypatch.setattr(restarted, "maintain", busy)
+    restarted.activate(ACCOUNT)
+    assert restarted.error == "history_busy"
+
+    monkeypatch.setattr(restarted, "maintain", lambda: attempts.append("read") or maintain())
+    restarted.activate(ACCOUNT)
+    restarted.activate(ACCOUNT)
+    assert attempts == ["busy", "read"]
