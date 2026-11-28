@@ -75,11 +75,12 @@ def _setting(name, default=""):
     return str(value).strip() if value is not None and value != "" else os.environ.get(name, default)
 
 
+SETTING_OFF = {"off", "0", "false", "no"}
 QR_SCHEME = _setting("QR_SCHEME", "smartlife")
 LAN_SUBNET = _setting("LAN_SUBNET")
 AUTH_USERNAME = _setting("AUTH_USERNAME")
 AUTH_PASSWORD = _setting("AUTH_PASSWORD")
-CHECK_FOR_UPDATES = _setting("CHECK_FOR_UPDATES", "true").strip().lower() not in {"off", "0", "false", "no"}
+CHECK_FOR_UPDATES = _setting("CHECK_FOR_UPDATES", "true").strip().lower() not in SETTING_OFF
 
 DEVICE_CACHE_TTL_SECONDS = 3 * 24 * 60 * 60
 
@@ -99,11 +100,9 @@ DEVICE_PREFERENCES_FILE = os.environ.get(
 UPDATE_CACHE_FILE = os.environ.get("UPDATE_CACHE_FILE", os.path.join(_SESSION_DIR, "update-check.json"))
 MAX_EXCLUSION_REQUEST_BYTES = 256 * 1024
 MAX_EXCLUSION_BATCH = 2000
-DEVICE_CACHE_PERSIST = _setting("DEVICE_CACHE", "on").lower() not in {
-    "off", "0", "false", "no",
-}
+DEVICE_CACHE_PERSIST = _setting("DEVICE_CACHE", "on").lower() not in SETTING_OFF
 _HISTORY_SETTING = _setting("CHANGE_HISTORY", "on").strip().lower()
-CHANGE_HISTORY = _HISTORY_SETTING not in {"off", "0", "false", "no"}
+CHANGE_HISTORY = _HISTORY_SETTING not in SETTING_OFF
 try:
     HISTORY_RETENTION_DAYS = int(_setting("HISTORY_RETENTION_DAYS", "90"))
 except ValueError:
@@ -250,12 +249,16 @@ def _devices_response(body, session):
     return jsonify(response)
 
 
+def _history_not_saved():
+    if CHANGE_HISTORY and _history.error is None:
+        _history.error = "history_save_failed"
+
+
 def _history_unexpected(error):
     """A bug in history must never fail a page load, refresh or scan."""
     # The type only: a message could carry device data.
     app.logger.warning("Change history failed: %s", type(error).__name__)
-    if CHANGE_HISTORY and _history.error is None:
-        _history.error = "history_save_failed"
+    _history_not_saved()
 
 
 def _history_epoch(session):
@@ -286,8 +289,7 @@ def _record_cloud_history(session, listed, operation, epoch, previous):
         _history.error = str(error)
     except OSError:
         # A history failure must not discard successfully fetched device data.
-        if CHANGE_HISTORY and _history.error is None:
-            _history.error = "history_save_failed"
+        _history_not_saved()
     except Exception as error:
         _history_unexpected(error)
 
@@ -705,7 +707,7 @@ def logout():
 @app.get("/api/history")
 def history_list():
     with _account_lock:
-        session, account, error = _preference_account()
+        _, account, error = _preference_account()
         if error:
             return error
         if request.args.get("account_id", account) != account:
@@ -1112,8 +1114,7 @@ def _merge_lan(job, outcome, current):
                              "lan:" + job["id"] + ":" + (job.get("device_id") or "scan"),
                              epoch=job.get("history_epoch"))
     except (change_history.HistoryError, device_preferences.AccountIdentityError, OSError):
-        if CHANGE_HISTORY and _history.error is None:
-            _history.error = "history_save_failed"
+        _history_not_saved()
     except Exception as error:
         _history_unexpected(error)
 
@@ -1231,17 +1232,23 @@ def _bad_targets(message):
     return jsonify({"error": "bad_targets", "message": message}), 400
 
 
-def _scan_account_precondition(session, data):
-    """A tab may supply its account before mutating a scan. Hold _account_lock."""
+def _scan_account(data):
+    """(session, its cache key, refusal) for a request about a scan. Hold _account_lock.
+
+    A tab may supply its account, so a login in another tab cannot redirect it.
+    """
+    session, session_key = _lan_session()
+    if not session:
+        return None, None, (jsonify({"error": "not_logged_in"}), 401)
     if "account_id" not in data:
-        return None
+        return session, session_key, None
     try:
         digest = device_preferences.account_id(session)
     except device_preferences.AccountIdentityError:
-        return jsonify({"error": "account_identity_unavailable"}), 409
+        return session, session_key, (jsonify({"error": "account_identity_unavailable"}), 409)
     if data["account_id"] != digest:
-        return jsonify({"error": "account_changed"}), 409
-    return None
+        return session, session_key, (jsonify({"error": "account_changed"}), 409)
+    return session, session_key, None
 
 
 @app.post("/api/lan/scan")
@@ -1249,10 +1256,7 @@ def lan_scan_start():
     global _lan_job
     data = _json_object()
     with _account_lock:
-        session, session_key = _lan_session()
-        if not session:
-            return jsonify({"error": "not_logged_in"}), 401
-        error = _scan_account_precondition(session, data)
+        session, session_key, error = _scan_account(data)
         if error:
             return error
 
@@ -1357,10 +1361,7 @@ def lan_read():
     data = _json_object()
     device_id = str(data.get("device_id") or "").strip()
     with _account_lock:
-        session, session_key = _lan_session()
-        if not session:
-            return jsonify({"error": "not_logged_in"}), 401
-        error = _scan_account_precondition(session, data)
+        session, session_key, error = _scan_account(data)
         if error:
             return error
         generation = _account_generation
@@ -1412,10 +1413,7 @@ def download_support_report():
     if not isinstance(device_id, str) or not device_id or len(device_id) > 256:
         return jsonify({"error": "invalid_device"}), 400
     with _account_lock:
-        session, session_key = _lan_session()
-        if not session:
-            return jsonify({"error": "not_logged_in"}), 401
-        error = _scan_account_precondition(session, data)
+        session, session_key, error = _scan_account(data)
         if error:
             return error
         generation = _account_generation
@@ -1461,10 +1459,7 @@ def lan_scan_progress():
 def lan_scan_cancel():
     data = _json_object()
     with _account_lock:
-        session, session_key = _lan_session()
-        if not session:
-            return jsonify({"error": "not_logged_in"}), 401
-        error = _scan_account_precondition(session, data)
+        session, session_key, error = _scan_account(data)
         if error:
             return error
         with _lan_lock:

@@ -590,7 +590,6 @@ export {
   initFilters,
   loadHomes,
   matchesFilters,
-  matchesHome,
   positionFiltersPopover,
   renderHomeFilter,
   resetExclusions,
