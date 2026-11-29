@@ -273,6 +273,131 @@ class Devices(list):
         }
 
 
+# Tuya answers one request per detail per device: three or four for its
+# specifications, then one for its room. This many devices are asked about at a
+# time. Each device's own requests still go one after another, in the SDK's order.
+FETCH_WORKERS = 4
+
+# The SDK's per-device requests, in the order DeviceRepository runs them. The
+# report types are written into what the specification request returned.
+DETAIL_STEPS = ("update_device_specification", "update_device_strategy_info",
+                "update_device_report_type")
+
+# The SDK renews a token inside whichever request first finds it about to
+# expire, and the requests beside it would still carry the old one. With less
+# than this left, a fetch asks about one device at a time, as the SDK does.
+TOKEN_MARGIN_SECONDS = 300
+
+# Set once a fetch fails when it asks about several devices at once and then
+# works one device at a time, so later fetches in this process do not try again.
+_one_device_at_a_time = False
+
+
+def _detail_steps(manager):
+    """The SDK's per-device requests, when several devices can be asked at once.
+
+    None leaves them to the SDK, which runs them one device at a time while it
+    lists a home: for a token close to expiry, and for a client that does not
+    have the methods this relies on.
+    """
+    if _one_device_at_a_time:
+        return None
+    try:
+        steps = [getattr(manager.device_repository, name) for name in DETAIL_STEPS]
+        expires_at = manager.customer_api.token_info.expire_time / 1000
+    except (AttributeError, TypeError):
+        return None
+    return steps if expires_at - time.time() > TOKEN_MARGIN_SECONDS else None
+
+
+def _list_devices(manager, homes, deferred=()):
+    """Manager.update_device_cache()'s loop, keeping each device's homes.
+
+    `deferred` names the repository's per-device requests to leave out while
+    listing. The caller makes them afterwards.
+    """
+    repository = manager.device_repository
+    manager.device_map.clear()
+    home_ids = {}
+    for name in deferred:
+        # On this one client: the SDK's listing calls these as it builds each device.
+        setattr(repository, name, lambda device: None)
+    try:
+        for home in homes:
+            for device in repository.query_devices_by_home(home.id):
+                # The SDK keeps the last record if a shared device occurs in more
+                # than one home. Retain that behavior and every reported membership.
+                manager.device_map[device.id] = device
+                membership = home_ids.setdefault(str(device.id), [])
+                home_id = str(home.id)
+                if home_id not in membership:
+                    membership.append(home_id)
+    finally:
+        for name in deferred:
+            delattr(repository, name)
+    return home_ids
+
+
+def _each(items, work, workers):
+    """work(item) for every item, `workers` at a time. Results come in item order.
+
+    A failure keeps items that have not started from starting. The first one in
+    item order is raised once the items already under way finish.
+    """
+    items = list(items)
+    if workers <= 1 or len(items) <= 1:
+        return [work(item) for item in items]
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    failed = threading.Event()
+
+    def guarded(item):
+        if failed.is_set():
+            return None
+        try:
+            return work(item)
+        except BaseException:
+            failed.set()
+            raise
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tuya-fetch") as pool:
+        futures = [pool.submit(guarded, item) for item in items]
+    return [future.result() for future in futures]
+
+
+def _device_rooms(manager, workers):
+    """{device id: room, or None for no room}. A device whose lookup failed is left out."""
+    from requests.exceptions import ConnectionError as RequestsConnectionError, Timeout
+
+    unknown = object()
+    offline = threading.Event()
+
+    def room_of(device_id):
+        if offline.is_set():
+            return unknown
+        try:
+            room = manager.query_room_by_device(device_id)
+        except (RequestsConnectionError, Timeout):
+            # The device list is already usable. A transport outage should
+            # not incur the same timeout for every remaining room lookup.
+            offline.set()
+            return unknown
+        except Exception:
+            # A failed optional lookup must not discard device keys or
+            # label a device as unassigned. Leave its room unknown.
+            return unknown
+        if room is None:
+            return None
+        if room.id is None or not str(room.id):
+            return unknown
+        return {"id": room.id, "name": room.name, "display_order": getattr(room, "display_order", 0)}
+
+    device_ids = list(manager.device_map)
+    rooms = _each(device_ids, room_of, workers)
+    return {str(device_id): room for device_id, room in zip(device_ids, rooms) if room is not unknown}
+
+
 def devices_from_session(session, session_path, *, include_rooms=True):
     """Fetch the SDK's device list, retaining the homes it normally flattens.
 
@@ -281,43 +406,38 @@ def devices_from_session(session, session_path, *, include_rooms=True):
     the same requests and token refresh behavior, without inferring membership
     from owner_id or repeating the device/home calls. Web fetches also query
     each unique device's room. CLI callers skip that optional enrichment.
+
+    The SDK asks about one device at a time, which is most of the time a fetch
+    takes. Here FETCH_WORKERS devices are asked about at once. If that fails
+    for a reason other than the network, the fetch is made again the SDK's way.
     """
+    global _one_device_at_a_time
+    from requests.exceptions import ConnectionError as RequestsConnectionError, Timeout
+
     manager = build_manager(session, session_path)
-    manager.device_map.clear()
+    # First and alone: this is the request that renews a token about to expire.
     homes = manager.home_repository.query_homes()
     manager.user_homes = homes
-    home_ids = {}
-    for home in homes:
-        for device in manager.device_repository.query_devices_by_home(home.id):
-            # The SDK keeps the last record if a shared device occurs in more
-            # than one home. Retain that behavior and every reported membership.
-            manager.device_map[device.id] = device
-            membership = home_ids.setdefault(str(device.id), [])
-            home_id = str(home.id)
-            if home_id not in membership:
-                membership.append(home_id)
-    device_rooms = {} if include_rooms else None
-    if include_rooms:
-        from requests.exceptions import ConnectionError as RequestsConnectionError, Timeout
-
-        for device_id in manager.device_map:
-            try:
-                room = manager.query_room_by_device(device_id)
-                if room is None:
-                    device_rooms[str(device_id)] = None
-                elif room.id is not None and str(room.id):
-                    device_rooms[str(device_id)] = {
-                        "id": room.id, "name": room.name,
-                        "display_order": getattr(room, "display_order", 0),
-                    }
-            except (RequestsConnectionError, Timeout):
-                # The device list is already usable. A transport outage should
-                # not incur the same timeout for every remaining room lookup.
-                break
-            except Exception:
-                # A failed optional lookup must not discard device keys or
-                # label a device as unassigned. Leave its room unknown.
-                continue
+    steps = _detail_steps(manager)
+    workers = FETCH_WORKERS if steps else 1
+    try:
+        home_ids = _list_devices(manager, homes, DETAIL_STEPS if steps else ())
+        if steps:
+            # A device listed in two homes is asked about once, as the record kept.
+            _each(manager.device_map.values(), lambda device: [step(device) for step in steps], workers)
+    except (RequestsConnectionError, Timeout):
+        raise   # Tuya is out of reach either way
+    except Exception as error:
+        if not steps:
+            raise
+        # The type only: a message could carry a device's details.
+        print(f"Fetching several devices at once failed ({type(error).__name__}). "
+              "Fetching one device at a time.", file=sys.stderr)
+        workers = 1
+        home_ids = _list_devices(manager, homes)
+        # It worked this way, so asking about several at once was the difference.
+        _one_device_at_a_time = True
+    device_rooms = _device_rooms(manager, workers) if include_rooms else None
     return Devices(manager.device_map.values(), homes=[
         {"id": home.id, "name": home.name} for home in homes],
         home_ids=home_ids, device_rooms=device_rooms)

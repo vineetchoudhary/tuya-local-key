@@ -1030,3 +1030,191 @@ def test_a_broken_scanner_still_prints_the_device_list(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert json.loads(captured.out)[0]["id"] == plug.id
     assert "Skipping --scan: tinytuya could not be loaded" in captured.err
+
+
+# --------------------------------------------------------------------------- #
+# Fetching with the real SDK, against a local stand-in for Tuya
+# --------------------------------------------------------------------------- #
+def _tuya(**kwargs):
+    local_tuya = pytest.importorskip("local_tuya", reason="needs tuya-device-sharing-sdk")
+    homes = kwargs.pop("homes", None)
+    if homes is None:
+        ids = [f"device-{n}" for n in range(8)]
+        homes = {"home-a": [local_tuya.device(i) for i in ids[:5]],
+                 "home-b": [local_tuya.device(i) for i in ids[5:]]}
+    return local_tuya, local_tuya.LocalTuya(homes, **kwargs)
+
+
+@pytest.fixture()
+def several_at_once(monkeypatch):
+    """Each test starts as a new process would, and leaves no decision behind."""
+    monkeypatch.setattr(core, "_one_device_at_a_time", False)
+
+
+def _own_details(device):
+    """Whether every detail on a fetched device is the one Tuya gave for that device."""
+    return (json.loads(device.function["switch"].values) == {"of": device.id}
+            and json.loads(device.status_range["switch"].values) == {"of": device.id}
+            and device.status_range["switch"].report_type == f"sum-{device.id}"
+            and device.local_strategy[1]["config_item"]["pid"] == f"product-{device.id}"
+            and device.support_local is True and device.status == {"switch": True})
+
+
+def test_fetch_asks_about_several_devices_at_once_and_reads_the_same_list(tmp_path, several_at_once, monkeypatch):
+    path = tmp_path / "session.json"
+    rooms = {"device-1": {"id": 7, "name": "Kitchen", "displayOrder": 2}}
+    local_tuya, tuya = _tuya(delay=0.03, rooms=rooms)
+    with tuya:
+        together = core.devices_from_session(local_tuya.session(tuya.endpoint), path)
+        seen, most = list(tuya.requests), tuya.most_at_once
+    monkeypatch.setattr(core, "_one_device_at_a_time", True)
+    local_tuya, tuya = _tuya(delay=0, rooms=rooms)
+    with tuya:
+        one_by_one = core.devices_from_session(local_tuya.session(tuya.endpoint), path)
+        assert tuya.most_at_once == 1 and sorted(tuya.requests) == sorted(seen), "the same requests either way"
+
+    ids = [f"device-{n}" for n in range(8)]
+    assert [device.id for device in together] == ids, "listed in Tuya's order"
+    assert all(_own_details(device) for device in together)
+    assert [core.device_dict(d) for d in together] == [core.device_dict(d) for d in one_by_one]
+    assert together.home_ids == one_by_one.home_ids and together.homes == one_by_one.homes
+    assert together.device_rooms == one_by_one.device_rooms == {
+        **{device_id: None for device_id in ids}, "device-1": {"id": "7", "name": "Kitchen", "display_order": 2}}
+    assert 1 < most <= core.FETCH_WORKERS
+    assert seen[0] == ("homes", None), "alone and first: it renews a token about to expire"
+    assert [kind for kind, _ in seen[1:3]] == ["devices", "devices"], "both homes are listed before any detail"
+    for device_id in ids:
+        own = [kind for kind, asked in seen if asked == device_id]
+        assert own == ["specifications", "strategy", "custom_type", "report_types", "room"], "the SDK's order"
+
+
+def test_a_device_in_two_homes_is_asked_about_once(tmp_path, several_at_once):
+    local_tuya, tuya = _tuya(homes={})
+    tuya.homes = {"first": [local_tuya.device("shared", name="First")],
+                  "second": [local_tuya.device("own"), local_tuya.device("shared", name="Last")]}
+    with tuya:
+        devices = core.devices_from_session(local_tuya.session(tuya.endpoint), tmp_path / "session.json")
+
+    assert [(device.id, device.name) for device in devices] == [("shared", "Last"), ("own", "Device own")]
+    assert devices.home_ids == {"shared": ["first", "second"], "own": ["second"]}
+    assert all(_own_details(device) for device in devices)
+    assert all(tuya.count(kind, "shared") == 1 for kind in ("specifications", "strategy", "report_types", "room"))
+
+
+def test_a_token_renewed_by_the_first_request_is_saved_before_the_rest_go_out_together(tmp_path, several_at_once):
+    path = tmp_path / "session.json"
+    local_tuya, tuya = _tuya(delay=0.03)
+    with tuya:
+        session = local_tuya.session(tuya.endpoint, expires_in=30)
+        devices = core.devices_from_session(session, path)
+
+        assert tuya.requests[:2] == [("token", None), ("homes", None)] and tuya.count("token") == 1
+        assert tuya.most_at_once > 1 and len(devices) == 8
+    assert core.load_session(path)["token_info"]["access_token"] == "renewed-access-token"
+
+
+def test_a_token_close_to_expiry_keeps_the_fetch_to_one_device_at_a_time(tmp_path, several_at_once):
+    local_tuya, tuya = _tuya(delay=0.01)
+    with tuya:
+        session = local_tuya.session(tuya.endpoint, expires_in=core.TOKEN_MARGIN_SECONDS - 60)
+        devices = core.devices_from_session(session, tmp_path / "session.json")
+
+        assert tuya.most_at_once == 1 and tuya.count("token") == 0
+    assert len(devices) == 8 and all(_own_details(device) for device in devices)
+    assert core._one_device_at_a_time is False, "only for this fetch"
+
+
+@pytest.mark.parametrize("refusal", [{"code": "1108", "msg": "too many requests device-3 key-device-3"}, 503])
+def test_a_refused_fetch_is_made_again_one_device_at_a_time(tmp_path, several_at_once, capsys, refusal):
+    refused = []
+
+    def fail(kind, device_id):
+        # Refuses while it is asked about several devices at once, then answers.
+        if kind == "specifications" and device_id == "device-3" and not refused:
+            refused.append(device_id)
+            return refusal
+        return None
+
+    local_tuya, tuya = _tuya(delay=0.01, fail=fail)
+    with tuya:
+        session = local_tuya.session(tuya.endpoint)
+        devices = core.devices_from_session(session, tmp_path / "session.json")
+        assert len(devices) == 8 and all(_own_details(device) for device in devices)
+        assert len(devices.device_rooms) == 8
+        assert tuya.count("homes") == 1 and tuya.count("devices") == 4, "listed again, the SDK's way"
+
+        asked = len(tuya.requests)
+        tuya.most_at_once = 0
+        core.devices_from_session(session, tmp_path / "session.json")
+        assert tuya.most_at_once == 1, "later fetches do not try again"
+        assert len(tuya.requests) - asked == 1 + 2 + 8 * 5
+
+    err = capsys.readouterr().err
+    assert "one device at a time" in err
+    assert "device-3" not in err and "too many requests" not in err, "the error's type only"
+
+
+def test_a_fetch_that_fails_one_device_at_a_time_too_reports_that_failure(tmp_path, several_at_once):
+    from tuya_sharing.exceptions import ApiRequestException
+
+    local_tuya, tuya = _tuya(fail=lambda kind, device_id: (
+        {"code": "1010", "msg": "token is expired"} if kind == "strategy" else None))
+    with tuya:
+        with pytest.raises(ApiRequestException) as raised:
+            core.devices_from_session(local_tuya.session(tuya.endpoint), tmp_path / "session.json")
+
+    assert str(raised.value.error_code) == "1010", "what the app reads to ask for a new login"
+    assert core._one_device_at_a_time is False, "it failed both ways, so the next login starts afresh"
+
+
+def test_an_unreachable_tuya_is_not_asked_a_second_time(tmp_path, several_at_once):
+    import requests.exceptions
+
+    local_tuya, tuya = _tuya(fail=lambda kind, device_id: local_tuya.DROP if kind == "specifications" else None)
+    with tuya:
+        with pytest.raises(requests.exceptions.ConnectionError):
+            core.devices_from_session(local_tuya.session(tuya.endpoint), tmp_path / "session.json")
+
+        assert tuya.count("devices") == 2, "each home listed once"
+        assert tuya.count("specifications") <= core.FETCH_WORKERS, "devices not yet asked about are left alone"
+    assert core._one_device_at_a_time is False, "an outage says nothing about what Tuya accepts"
+
+
+def test_a_room_outage_keeps_the_devices_and_stops_asking_for_rooms(tmp_path, several_at_once):
+    local_tuya, tuya = _tuya(fail=lambda kind, device_id: local_tuya.DROP if kind == "room" else None)
+    with tuya:
+        devices = core.devices_from_session(local_tuya.session(tuya.endpoint), tmp_path / "session.json")
+
+        assert tuya.count("room") <= core.FETCH_WORKERS
+    assert len(devices) == 8 and all(_own_details(device) for device in devices)
+    assert devices.device_rooms == {}, "unknown, not unassigned"
+
+
+def test_the_cli_fetch_skips_rooms_and_still_asks_about_several_devices(tmp_path, several_at_once):
+    local_tuya, tuya = _tuya(delay=0.03)
+    with tuya:
+        devices = core.devices_from_session(
+            local_tuya.session(tuya.endpoint), tmp_path / "session.json", include_rooms=False)
+
+        assert tuya.count("room") == 0 and tuya.most_at_once > 1
+    assert devices.device_rooms is None and all(_own_details(device) for device in devices)
+
+
+def test_each_runs_a_few_at_a_time_in_order_and_stops_starting_after_a_failure():
+    started, release = [], threading.Event()
+
+    def work(item):
+        started.append(item)
+        if item == 1:
+            release.wait(5)
+            raise ValueError("second")
+        if item == 0:
+            release.set()
+            raise KeyError("first")
+        return item * 10
+
+    assert core._each([3, 1, 2], lambda item: item * 10, workers=2) == [30, 10, 20], "results in item order"
+    assert core._each([], work, workers=4) == []
+    with pytest.raises(KeyError):
+        core._each(range(40), work, workers=2)   # both fail: the first in item order is the one raised
+    assert len(started) < 40, "items not yet started were skipped"
