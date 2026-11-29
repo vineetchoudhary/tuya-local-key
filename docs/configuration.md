@@ -28,4 +28,4 @@ On Home Assistant, ingress already authenticates access, so these credentials ar
 
 The app refuses changes, such as logging out, that another website triggers in your browser. This also works behind a reverse proxy that rewrites the Host header. Scripts that send no `Origin` header are not affected.
 
-The device list, scan results, and change history are encrypted on disk. The saved login (`session.json`) is not, so protect the data directory. See [Device List Cache](caching-and-changes.md#device-list-cache).
+The device list, scan results, and change history are encrypted on disk. The saved login (`session.json`) is not, so protect the data directory. **Log out** ends the login at Tuya as well, so a copy of that file stops working. See [Device List Cache](caching-and-changes.md#device-list-cache).

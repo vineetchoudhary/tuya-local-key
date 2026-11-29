@@ -48,6 +48,10 @@ TOKEN_FIELDS = ("t", "uid", "expire_time", "access_token", "refresh_token")
 # Request timeout for the SDK (seconds)
 REQUEST_TIMEOUT_SECONDS = 60
 
+# How long a logout waits for Tuya, per request. Logging out has to stay quick
+# and work offline, so this is far shorter than a device fetch gets.
+REVOKE_TIMEOUT_SECONDS = 5
+
 
 class LoginError(Exception):
     """Raised when starting the QR login fails (e.g. an invalid user code)."""
@@ -234,19 +238,62 @@ def _apply_request_timeout():
         pass
 
 
-def build_manager(session, session_path):
+def _manager(session, token_listener):
     from tuya_sharing import Manager
 
-    _apply_request_timeout()
-    saver = _SessionSaver(session_path, session)
     return Manager(
         session.get("client_id", CLIENT_ID),
         session["user_code"],
         session["terminal_id"],
         session["endpoint"],
         session["token_info"],
-        saver,
+        token_listener,
     )
+
+
+def build_manager(session, session_path):
+    _apply_request_timeout()
+    return _manager(session, _SessionSaver(session_path, session))
+
+
+def revoke_session(session, timeout=REVOKE_TIMEOUT_SECONDS):
+    """Ask Tuya to end this login, so its tokens stop working there too.
+
+    Deleting the session file only forgets the tokens here. A copy of the file,
+    in a backup say, would keep working until Tuya expires it.
+
+    Returns True when Tuya confirmed, and False when it answered without
+    confirming. Raises whatever the SDK or the network raised, so a caller can
+    tell an already expired login from an unreachable Tuya. Callers log out
+    locally whatever happens here.
+    """
+    # No token listener: a token renewed on the way must not be written back
+    # to the session file the caller is deleting.
+    manager = _manager(session, None)
+    api = manager.customer_api
+    send, post = api.session.request, api.post
+    replies = []
+
+    def send_briefly(*args, **kwargs):
+        try:
+            return send(*args, **dict(kwargs, timeout=timeout))
+        except Exception as error:
+            # requests puts the URL in its message, the renewal URL holds the
+            # refresh token, and the SDK logs that message. Keep the type only.
+            raise ConnectionError(type(error).__name__) from None
+
+    def post_and_keep(*args, **kwargs):
+        replies.append(post(*args, **kwargs))
+        return replies[-1]
+
+    # unload() drops the reply, and the SDK answers an HTTP error with None
+    # instead of raising. Wrapping this one client's calls is the only way to
+    # bound the wait and to know what Tuya said. If a later SDK stops routing
+    # unload() through them, the result reads as unconfirmed, never as a false
+    # success.
+    api.session.request, api.post = send_briefly, post_and_keep
+    manager.unload()
+    return bool(replies and replies[-1] and replies[-1].get("success"))
 
 
 class Devices(list):
@@ -737,8 +784,19 @@ def main(argv=None):
 
     if args.logout:
         if os.path.isfile(args.session):
+            session = load_session(args.session)
+            ended = False
+            if session:
+                try:
+                    ended = revoke_session(session)
+                except Exception:
+                    # The error text could carry a token. The local logout goes ahead either way.
+                    pass
             os.remove(args.session)
             print(f"Removed {args.session}")
+            if session:
+                print("Tuya ended this login." if ended else
+                      "Tuya did not confirm that this login ended. It may stay valid at Tuya until it expires.")
         else:
             print("No cached session to remove.")
         return

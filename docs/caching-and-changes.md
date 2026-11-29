@@ -12,7 +12,7 @@ These files are stored beside the session file:
 | `lan.cache` | Encrypted network scan results. |
 | `cache.key` | Key for both caches. |
 
-Logging out deletes the saved login, the caches, and their key. A new QR login also deletes the caches, so scan again afterwards. Each key is stored beside its encrypted file, so protect the data directory and its backups.
+Logging out deletes the saved login, the caches, and their key. It also asks Tuya to end the login, so a copy of the session file stops working. If Tuya cannot confirm that, the app says so and still logs out here. A new QR login also deletes the caches, so scan again afterwards. Each key is stored beside its encrypted file, so protect the data directory and its backups.
 
 ### When Tuya Cannot Be Reached
 

@@ -79,6 +79,8 @@ def server(tmp_path_factory):
         app = importlib.reload(app)
         APP = app
         mp.setattr(app.core, "devices_from_session", lambda session, path: DEVICES)
+        # Logging out asks Tuya to end the login. No test may make that call.
+        mp.setattr(app.core, "revoke_session", lambda session: True)
         mp.setattr(app._update_checker, "status", lambda current_version, **kwargs: {
             "current_version": current_version, "available": False, "check_after_seconds": 86400,
         })
@@ -2308,6 +2310,7 @@ def test_log_out_asks_first_and_cancel_keeps_everything(page, running_app):
     dialog = page.locator("#logoutDialog")
     assert dialog.is_visible()
     assert "network scan results" in dialog.inner_text()
+    assert "ends your login at Tuya" in dialog.inner_text()
     assert page.evaluate("document.activeElement.id") == "logoutCancel", "the safe choice has focus"
 
     page.click("#logoutCancel")
@@ -2342,6 +2345,32 @@ def test_confirming_logs_out(page, restores_session):
     page.wait_for_selector("#login:not(.hidden)")
     assert not os.path.exists(restores_session.SESSION_FILE)
     assert page.locator("#headerActions").is_hidden()
+    assert page.locator("#banner").is_hidden(), "Tuya confirmed, so there is nothing to add"
+
+
+def test_logging_out_says_when_tuya_did_not_confirm(page, restores_session, monkeypatch):
+    waiting = threading.Event()
+
+    def unreachable(session):
+        waiting.wait(5)
+        raise ConnectionError("ConnectTimeout")
+
+    monkeypatch.setattr(restores_session.core, "revoke_session", unreachable)
+
+    page.click("#logoutBtn")
+    page.click("#logoutConfirm")
+    try:
+        # Asking Tuya can take a few seconds, so the page says what it is doing.
+        page.wait_for_function("""() => { const status = document.querySelector('#refreshStatus');
+            return !status.classList.contains('hidden') && status.textContent.includes('Logging out'); }""")
+    finally:
+        waiting.set()
+
+    # Logged out here all the same. The notice says what could not be confirmed.
+    page.wait_for_selector("#login:not(.hidden)")
+    assert not os.path.exists(restores_session.SESSION_FILE)
+    page.wait_for_selector("#banner:not(.hidden)")
+    assert "Tuya did not confirm that the login ended" in page.locator("#banner").inner_text()
 
 
 def test_log_out_from_the_menu_asks_too(page, running_app):

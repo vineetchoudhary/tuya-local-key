@@ -29,10 +29,13 @@ function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = 
 
 async function logOut() {
   appState.deviceLoadGeneration++; resetExclusions();
+  // The server now asks Tuya to end the login, so this can take a few seconds on a bad connection.
+  refreshStatus("Logging out…");
   const { ok, body } = await api("/api/logout", { method: "POST" });
-  if (!ok) { await loadDevices(); banner("Could not log out. Try again."); return; }
+  if (!ok) { refreshStatus(""); await loadDevices(); banner("Could not log out. Try again."); return; }
   appState.deviceData = []; resetLan(); $("usercode").value = ""; $("filter").value = ""; appState.filterText = ""; refreshStatus(""); stopCacheStatusTimer(); show("login");
   if (body.history_error) banner("Logged out, but saved history could not be deleted. Check that the app can write to its data directory.");
+  else if (body.revoked === false) banner("Logged out of this app. Tuya did not confirm that the login ended on its side, so it may stay valid there until it expires.");
 }
 
 let initialized = false;

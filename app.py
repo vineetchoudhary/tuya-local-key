@@ -12,7 +12,7 @@ Endpoints (JSON unless noted):
   GET  /api/devices         -> {"devices": [...], "cached_at": ts,
                                 "changes"?: {...}, "stale"?: true} | 401/502 {"error"}
   GET/PATCH /api/device-exclusions -> {"excluded_ids": [...], "revision", "account_id"}
-  POST /api/logout          -> {"ok": true}
+  POST /api/logout          -> {"ok": true, "revoked"?: bool}
   GET  /api/lan             -> {"results", "summary", "changes", "changes_at",
                                 "targets", "job"} | 401
   POST /api/lan/scan        -> 202 {"job"} for {"targets": "..."} or
@@ -694,10 +694,25 @@ def update_device_exclusions():
             return jsonify({"error": "preferences_unavailable"}), 503
 
 
+def _end_tuya_login(session):
+    """True when this login no longer works at Tuya: ended now, or already expired there."""
+    try:
+        return core.revoke_session(session)
+    except Exception as error:
+        if _is_session_invalid_error(error):
+            return True
+        # The type only: a message could carry the refresh token in a URL.
+        app.logger.warning("Tuya did not confirm the logout: %s", type(error).__name__)
+        return False
+
+
 @app.post("/api/logout")
 def logout():
     global _account_generation
     with _devices_fetch_lock, _account_lock:
+        # Read under the fetch lock, so a token the SDK renewed during a fetch
+        # is the one Tuya is asked to end.
+        session = core.load_session(SESSION_FILE)
         try:
             os.remove(SESSION_FILE)
         except FileNotFoundError:
@@ -709,9 +724,15 @@ def logout():
             _pending.clear()
         _clear_devices_cache()
         history_error = _purge_history()
+    body = {"ok": True}
+    if session:
+        # After the locks: nothing else may wait on this cloud request, and the
+        # login is already gone from this app whatever Tuya answers.
+        body["revoked"] = _end_tuya_login(session)
     if history_error:
-        return jsonify({"ok": True, "history_error": history_error}), 207
-    return jsonify({"ok": True})
+        body["history_error"] = history_error
+        return jsonify(body), 207
+    return jsonify(body)
 
 
 @app.get("/api/history")

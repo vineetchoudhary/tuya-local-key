@@ -28,6 +28,8 @@ def webapp(tmp_path, monkeypatch):
 
     app = importlib.reload(app)
     app.app.config.update(TESTING=True)
+    # Logging out asks Tuya to end the login. No test may make that call.
+    monkeypatch.setattr(app.core, "revoke_session", lambda session: True)
     with app._lock:
         app._pending.clear()
     with app._devices_cache_lock:
@@ -895,17 +897,82 @@ def test_logout_clears_session_and_pending_logins(webapp):
     response = webapp.app.test_client().post("/api/logout")
 
     assert response.status_code == 200
-    assert response.json == {"ok": True}
+    assert response.json == {"ok": True, "revoked": True}
     assert not os.path.exists(os.environ["SESSION_FILE"])
     assert webapp._pending == {}
     assert webapp._devices_cache is None
 
 
-def test_logout_ok_when_session_file_is_missing(webapp):
+def test_logout_ok_when_session_file_is_missing(webapp, monkeypatch):
+    monkeypatch.setattr(webapp.core, "revoke_session", lambda session: pytest.fail("no login to end"))
+
     response = webapp.app.test_client().post("/api/logout")
 
     assert response.status_code == 200
     assert response.json == {"ok": True}
+
+
+def test_logout_asks_tuya_to_end_the_login_once_it_is_gone_here(webapp, monkeypatch):
+    saved = {"user_code": "account", "terminal_id": "terminal", "token_info": {"access_token": "live"}}
+    webapp.core.save_session(webapp.SESSION_FILE, saved)
+    seen = []
+
+    def revoke(session):
+        # The local logout is finished, and no lock waits on the cloud request.
+        seen.append((session, os.path.exists(webapp.SESSION_FILE),
+                     webapp._account_lock.locked(), webapp._devices_fetch_lock.locked()))
+        return True
+
+    monkeypatch.setattr(webapp.core, "revoke_session", revoke)
+
+    response = webapp.app.test_client().post("/api/logout")
+
+    assert response.status_code == 200 and response.json == {"ok": True, "revoked": True}
+    assert seen == [(saved, False, False, False)]
+
+
+def _tuya_answers(outcome):
+    def revoke(session):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+    return revoke
+
+
+@pytest.mark.parametrize("outcome,revoked", [
+    (False, False),                                # Tuya answered without confirming
+    (ConnectionError("ConnectTimeout"), False),    # Tuya could not be reached
+    (TokenExpiredError(), True),                   # the login had already expired there
+])
+def test_logout_reports_whether_the_login_still_works_at_tuya(webapp, monkeypatch, outcome, revoked):
+    webapp.core.save_session(webapp.SESSION_FILE, {"user_code": "account"})
+    monkeypatch.setattr(webapp.core, "revoke_session", _tuya_answers(outcome))
+
+    response = webapp.app.test_client().post("/api/logout")
+
+    assert response.status_code == 200 and response.json == {"ok": True, "revoked": revoked}
+    assert not os.path.exists(webapp.SESSION_FILE), "an unreachable Tuya must not block the local logout"
+
+
+def test_logout_never_logs_what_the_failed_request_said(webapp, monkeypatch, caplog):
+    webapp.core.save_session(webapp.SESSION_FILE, {"user_code": "account"})
+    monkeypatch.setattr(webapp.core, "revoke_session", _tuya_answers(
+        RuntimeError("Max retries exceeded with url: /v1.0/m/token/refresh-token-value")))
+
+    with caplog.at_level("WARNING"):
+        assert webapp.app.test_client().post("/api/logout").json == {"ok": True, "revoked": False}
+
+    assert "RuntimeError" in caplog.text and "refresh-token-value" not in caplog.text
+
+
+def test_logout_keeps_a_history_problem_and_the_tuya_answer_apart(webapp, monkeypatch):
+    webapp.core.save_session(webapp.SESSION_FILE, {"user_code": "account"})
+    monkeypatch.setattr(webapp, "_purge_history", lambda: "history_delete_failed")
+
+    response = webapp.app.test_client().post("/api/logout")
+
+    assert response.status_code == 207
+    assert response.json == {"ok": True, "revoked": True, "history_error": "history_delete_failed"}
 
 
 # --------------------------------------------------------------------------- #
@@ -2622,6 +2689,8 @@ def test_logout_waits_for_sdk_token_save_then_removes_the_old_session(webapp, mo
         return []
 
     monkeypatch.setattr(webapp.core, "devices_from_session", sdk_refresh)
+    ended = []
+    monkeypatch.setattr(webapp.core, "revoke_session", lambda session: ended.append(session["token_info"]) or True)
     fetch = threading.Thread(target=lambda: responses.append(webapp.app.test_client().get("/api/devices?refresh=1")))
     fetch.start()
     assert fetching.wait(2)
@@ -2638,6 +2707,7 @@ def test_logout_waits_for_sdk_token_save_then_removes_the_old_session(webapp, mo
     transition.join(3)
     assert len(responses) == 2 and all(response.status_code == 200 for response in responses)
     assert not Path(webapp.SESSION_FILE).exists()
+    assert ended == [{"access_token": "renewed"}], "Tuya is asked to end the token it still honours"
     assert webapp.app.test_client().get("/api/device-exclusions").status_code == 401
 
 

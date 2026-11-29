@@ -727,17 +727,163 @@ def test_logout_removes_cached_session(tmp_path, monkeypatch, capsys):
     session = tmp_path / "session.json"
     session.write_text(json.dumps({"token_info": {}}), encoding="utf-8")
     monkeypatch.setattr(core, "get_devices", lambda args: [])
+    ended = []
+    monkeypatch.setattr(core, "revoke_session", lambda saved: ended.append(saved) or True)
 
     core.main(["--logout", "--session", str(session)])
 
     assert not session.exists()
-    assert "Removed" in capsys.readouterr().out
+    assert ended == [{"token_info": {}}]
+    out = capsys.readouterr().out
+    assert "Removed" in out and "Tuya ended this login." in out
 
 
-def test_logout_reports_missing_cached_session(tmp_path, capsys):
+@pytest.mark.parametrize("answer", [False, RuntimeError("url: /v1.0/m/token/refresh-token-value")])
+def test_logout_removes_the_session_even_when_tuya_does_not_confirm(tmp_path, monkeypatch, capsys, answer):
+    session = tmp_path / "session.json"
+    session.write_text(json.dumps({"token_info": {}}), encoding="utf-8")
+
+    def revoke(saved):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(core, "revoke_session", revoke)
+
+    core.main(["--logout", "--session", str(session)])
+
+    assert not session.exists()
+    captured = capsys.readouterr()
+    assert "Removed" in captured.out and "did not confirm" in captured.out
+    assert "refresh-token-value" not in captured.out + captured.err
+
+
+def test_logout_reports_missing_cached_session(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(core, "revoke_session", lambda saved: pytest.fail("no login to end"))
+
     core.main(["--logout", "--session", str(tmp_path / "missing.json")])
 
     assert "No cached session to remove." in capsys.readouterr().out
+
+
+class _FakeTuyaClient:
+    """Stands in for the SDK's API client. post() goes through session.request, as the SDK's does."""
+
+    def __init__(self, reply=None, error=None):
+        self.reply, self.error, self.timeouts = reply, error, []
+        self.session = SimpleNamespace(request=self._request)
+
+    def _request(self, method, url, **kwargs):
+        self.timeouts.append(kwargs.get("timeout"))
+        if self.error:
+            raise self.error
+        return self.reply
+
+    def post(self, path, params=None, body=None):
+        return self.session.request("POST", "https://example.test" + path, json=body, timeout=60)
+
+
+def _fake_sdk(monkeypatch, client):
+    made = []
+
+    class FakeManager:
+        def __init__(self, *args):
+            made.append(args)
+            self.customer_api = client
+
+        def unload(self):
+            # The SDK's unload() posts and throws the reply away.
+            self.customer_api.post("/v1.0/m/token/terminal/expire", None, {"terminalId": "terminal"})
+
+    monkeypatch.setitem(sys.modules, "tuya_sharing", SimpleNamespace(Manager=FakeManager))
+    return made
+
+
+REVOKE_SESSION = {
+    "client_id": "client", "user_code": "user-code", "terminal_id": "terminal",
+    "endpoint": "https://example.test", "token_info": {"access_token": "token"},
+}
+
+
+@pytest.mark.parametrize("reply,confirmed", [
+    ({"success": True}, True),
+    ({"success": False}, False),
+    (None, False),   # how the SDK answers an HTTP error
+])
+def test_revoke_session_reports_only_what_tuya_confirmed(monkeypatch, reply, confirmed):
+    client = _FakeTuyaClient(reply=reply)
+    made = _fake_sdk(monkeypatch, client)
+
+    assert core.revoke_session(REVOKE_SESSION) is confirmed
+
+    assert made[0][:5] == ("client", "user-code", "terminal", "https://example.test", {"access_token": "token"})
+    assert made[0][5] is None, "a renewed token must never be written back to the file being deleted"
+    assert client.timeouts == [core.REVOKE_TIMEOUT_SECONDS], "a logout must not wait as long as a device fetch"
+
+
+def test_revoke_session_keeps_the_request_out_of_its_error(monkeypatch):
+    _fake_sdk(monkeypatch, _FakeTuyaClient(error=RuntimeError("url: /v1.0/m/token/refresh-token-value")))
+
+    with pytest.raises(ConnectionError) as caught:
+        core.revoke_session(REVOKE_SESSION)
+
+    assert str(caught.value) == "RuntimeError"
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+@pytest.mark.parametrize("status,confirmed", [(200, True), (500, False)])
+def test_revoke_session_reads_what_the_real_sdk_was_told(status, confirmed):
+    """With the real SDK and a local stand-in for Tuya: unload() must still go through the wrapped client."""
+    import http.server
+    import time
+
+    seen = []
+
+    class Tuya(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append(self.path)
+            reply = json.dumps({"success": True, "t": 1}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Tuya)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        session = dict(REVOKE_SESSION, endpoint=f"http://127.0.0.1:{server.server_port}", token_info={
+            "t": int(time.time() * 1000), "expire_time": 7200, "uid": "uid",
+            "access_token": "access-token-value", "refresh_token": "refresh-token-value"})
+
+        assert core.revoke_session(session, timeout=2) is confirmed
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert seen == ["/v1.0/m/token/terminal/expire"]
+
+
+def test_revoke_session_offline_never_logs_the_refresh_token(caplog):
+    """With the real SDK: a failed renewal used to put the refresh token in the SDK's log line."""
+    import socket
+
+    with socket.socket() as probe:   # a local port nothing listens on
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    session = dict(REVOKE_SESSION, endpoint=f"http://127.0.0.1:{port}", token_info={
+        "t": 0, "expire_time": 0, "uid": "uid", "access_token": "access-token-value",
+        "refresh_token": "refresh-token-value"})
+
+    with caplog.at_level("WARNING"), pytest.raises(ConnectionError) as caught:
+        core.revoke_session(session, timeout=2)
+
+    assert "net work error" in caplog.text, "the SDK did try to renew, and did log the failure"
+    assert "refresh-token-value" not in caplog.text + str(caught.value)
 
 
 def test_atomic_write_replaces_content_at_owner_only_mode(tmp_path):

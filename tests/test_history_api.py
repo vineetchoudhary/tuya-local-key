@@ -29,6 +29,8 @@ def environment(tmp_path, monkeypatch):
     module.core.save_session(module.SESSION_FILE, copy.deepcopy(SESSION))
     state = {"devices": [SimpleNamespace(id="lamp", name="Lamp", local_key=KEY, category="cz")]}
     monkeypatch.setattr(module.core, "devices_from_session", lambda *a: state["devices"])
+    # Logging out asks Tuya to end the login. No test may make that call.
+    monkeypatch.setattr(module.core, "revoke_session", lambda session: True)
     monkeypatch.setattr(module.lan_scan, "require_scanner", lambda: None)
     client = module.app.test_client()
     return module, client, state
@@ -484,6 +486,7 @@ def test_logout_failure_does_not_claim_success_or_delete_history(environment, mo
             raise PermissionError("cannot remove")
         return original(path)
     monkeypatch.setattr(module.os, "remove", fail_session)
+    monkeypatch.setattr(module.core, "revoke_session", lambda session: pytest.fail("still logged in here"))
     assert client.post("/api/logout").status_code == 503
     assert Path(module.SESSION_FILE).exists() and Path(module.HISTORY_FILE).exists()
     assert client.get("/api/history").status_code == 200
