@@ -283,7 +283,7 @@ def test_disabled_history_hides_device_option_and_removed_device_links(page, ser
     page.locator("#panelValuesOpen").click()
     expect(page.locator("#valuesBody")).to_be_visible()
     page.locator("#panelBack").click()
-    page.evaluate("async id => (await import(new URL('static/js/features/history.js', document.baseURI))).openHistory(id)", PLUG.id)
+    page.evaluate("async id => (await import(new URL('features/history.js', document.querySelector('script[type=module]').src))).openHistory(id)", PLUG.id)
     expect(page.locator("#menuBody")).to_be_visible()
     expect(page.locator("#historyBody")).to_be_hidden()
     page.locator("#panelClose").click()
@@ -311,7 +311,7 @@ def test_open_tab_hides_history_option_when_server_disables_history(page, runnin
     page.locator("#panelBack").click()
     expect(page.locator("#menuBody")).to_be_visible()
     expect(page.locator("#panelHistoryOpen")).to_have_count(0)
-    page.evaluate("async id => (await import('./static/js/features/history.js')).openHistory(id)", PLUG.id)
+    page.evaluate("async id => (await import(new URL('features/history.js', document.querySelector('script[type=module]').src))).openHistory(id)", PLUG.id)
     expect(page.locator("#menuBody")).to_be_visible()
     assert len(calls) == 1
 
@@ -380,7 +380,7 @@ def test_change_history_device_filters_clear_and_ingress(page, server, running_a
 
 
 def test_change_history_discards_late_filter_response(page, running_app):
-    page.evaluate("async id => (await import('./static/js/features/history.js')).openHistory(id)", PLUG.id)
+    page.evaluate("async id => (await import(new URL('features/history.js', document.querySelector('script[type=module]').src))).openHistory(id)", PLUG.id)
     expect(page.locator("#historyStatus")).to_contain_text("Tracking since")
     page.locator("#historyFilterOptions .history-filter-label").click()
     held = []
@@ -420,7 +420,7 @@ def test_change_history_unreadable_data_requires_confirmed_reset(page, running_a
             document["cloud"][PLUG.id]["room"] = []
         damaged = cipher.encrypt(json.dumps(document).encode())
     path.write_bytes(damaged)
-    page.evaluate("async id => (await import('./static/js/features/history.js')).openHistory(id)", PLUG.id)
+    page.evaluate("async id => (await import(new URL('features/history.js', document.querySelector('script[type=module]').src))).openHistory(id)", PLUG.id)
     expect(page.locator("#historyStatus")).to_contain_text("could not be read")
     expect(page.locator("#historyClear")).to_have_text("Reset saved history")
     page.locator("#historyClear").click()
@@ -779,21 +779,21 @@ def test_change_history_leaving_drawer_ignores_delayed_results(page):
 
 def frontend_state(page, field):
     return page.evaluate("""async field => {
-        const { appState } = await import(new URL('static/js/shared/state.js', document.baseURI).href);
+        const { appState } = await import(new URL('shared/state.js', document.querySelector('script[type=module]').src).href);
         return appState[field];
     }""", field)
 
 
 def repaint(page):
     page.evaluate("""async () => {
-        const { render } = await import(new URL('static/js/app.js', document.baseURI).href);
+        const { render } = await import(new URL('app.js', document.querySelector('script[type=module]').src).href);
         render();
     }""")
 
 
 def wait_scan_idle(page):
     page.wait_for_function("""async () => {
-        const { isWatchingScan } = await import(new URL('static/js/features/network.js', document.baseURI).href);
+        const { isWatchingScan } = await import(new URL('features/network.js', document.querySelector('script[type=module]').src).href);
         return !isWatchingScan();
     }""")
 
@@ -823,7 +823,7 @@ def test_modular_frontend_starts_and_navigates_at_root_and_ingress(browser, serv
         assert loaded.evaluate("getComputedStyle(document.body).backgroundColor") == expected_background
         # Reinitialization must not bind duplicate actions or restart boot requests.
         loaded.evaluate("""async () => {
-            const { initApp } = await import(new URL('static/js/app.js', document.baseURI).href);
+            const { initApp } = await import(new URL('app.js', document.querySelector('script[type=module]').src).href);
             initApp(); initApp();
         }""")
         open_panel(loaded, PLUG.name)
@@ -844,11 +844,34 @@ def test_modular_frontend_starts_and_navigates_at_root_and_ingress(browser, serv
         assert loaded.evaluate("document.documentElement.scrollWidth") <= width
         assert requests.count(target + "api/state") == 1
         assert all(url.startswith(target) for url in requests)
-        assert any("/static/css/" in url for url in requests)
-        assert any("/static/js/shared/" in url for url in requests)
+        assert any(re.search(r"/assets/[0-9a-f]+/css/", url) for url in requests)
+        assert any(re.search(r"/assets/[0-9a-f]+/js/shared/", url) for url in requests)
         assert errors == []
         assert failed_assets == []
         loaded.screenshot(path=tmp_path / f"frontend-{ingress}-{width}-{theme}.png")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("ingress", [False, True])
+def test_opening_the_app_again_fetches_no_script_or_style_files(browser, server, ingress):
+    target = server + (INGRESS_PREFIX.lstrip("/") + "/" if ingress else "")
+    context = browser.new_context()
+    loaded = context.new_page()
+    files = """() => performance.getEntriesByType('resource')
+        .filter(entry => /\\/assets\\/[0-9a-f]+\\//.test(entry.name))
+        .map(entry => entry.transferSize)"""
+    try:
+        loaded.goto(target, wait_until="networkidle")
+        loaded.wait_for_selector("#rows tr")
+        first = loaded.evaluate(files)
+        assert len(first) > 30 and all(size > 0 for size in first), "the first visit downloads every file"
+
+        loaded.goto(target, wait_until="networkidle")
+        loaded.wait_for_selector("#rows tr")
+        again = loaded.evaluate(files)
+        assert len(again) == len(first)
+        assert all(size == 0 for size in again), "kept by the browser: nothing was asked of the server"
     finally:
         context.close()
 
@@ -1192,7 +1215,7 @@ def test_an_unchanged_refresh_shows_no_notice(page, running_app):
     before = frontend_state(page, "devicesCachedAt")
     page.click("#refreshBtn")
     page.wait_for_function("""async prev => {
-        const { appState } = await import(new URL('static/js/shared/state.js', document.baseURI).href);
+        const { appState } = await import(new URL('shared/state.js', document.querySelector('script[type=module]').src).href);
         return appState.devicesCachedAt !== prev;
     }""", arg=before)
 
@@ -1359,8 +1382,8 @@ def scanned(page, targets="192.168.1.0/24"):
     assert outcome["job"]["id"] == started.value.json()["job"]["id"]
     page.wait_for_function("""async expected => {
         const [{ appState }, { isWatchingScan }] = await Promise.all([
-            import(new URL('static/js/shared/state.js', document.baseURI).href),
-            import(new URL('static/js/features/network.js', document.baseURI).href),
+            import(new URL('shared/state.js', document.querySelector('script[type=module]').src).href),
+            import(new URL('features/network.js', document.querySelector('script[type=module]').src).href),
         ]);
         const { lanData } = appState;
         return !isWatchingScan() && lanData.job && lanData.job.id === expected.job.id &&
@@ -1507,8 +1530,8 @@ def test_a_sub_device_reads_as_its_gateway_reports_it(page, running_app, monkeyp
     assert f"Its gateway reports it {state}." in badge.get_attribute("title")
     assert page.evaluate("""async id => {
         const [{ appState }, { isOnline }] = await Promise.all([
-            import(new URL('static/js/shared/state.js', document.baseURI).href),
-            import(new URL('static/js/shared/model.js', document.baseURI).href),
+            import(new URL('shared/state.js', document.querySelector('script[type=module]').src).href),
+            import(new URL('shared/model.js', document.querySelector('script[type=module]').src).href),
         ]);
         return isOnline(appState.deviceData.find(d => d.id === id));
     }""", SENSOR.id) is online
@@ -3371,8 +3394,8 @@ def test_setup_history_supports_a_registered_extra_page_without_another_back_han
     setup_tool(page, "tinytuya")
     page.evaluate("""async () => {
         const [{ registerPanelPage, navigatePanel }, { appState }] = await Promise.all([
-            import(new URL('static/js/features/panel.js', document.baseURI).href),
-            import(new URL('static/js/shared/state.js', document.baseURI).href),
+            import(new URL('features/panel.js', document.querySelector('script[type=module]').src).href),
+            import(new URL('shared/state.js', document.querySelector('script[type=module]').src).href),
         ]);
         const body = document.createElement('div');
         body.id = 'panelExtraTestBody';
@@ -5846,7 +5869,7 @@ def test_current_values_does_not_show_an_inflight_reply_for_another_device(page,
     assert len(held) == 1
     held[0].continue_()
     page.wait_for_function("""async () => {
-        const { appState } = await import(new URL('static/js/shared/state.js', document.baseURI).href);
+        const { appState } = await import(new URL('shared/state.js', document.querySelector('script[type=module]').src).href);
         return !appState.localReadPending;
     }""")
     assert "extra value" not in page.locator("#valuesBody").inner_text()

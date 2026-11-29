@@ -2,6 +2,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -228,7 +229,7 @@ def test_frontend_asset_graph_loads_at_root_and_through_ingress(webapp, prefix):
         if asset in visited:
             continue
         visited.add(asset)
-        assert asset.startswith(prefix + "/static/")
+        assert re.match(re.escape(prefix) + r"/assets/[0-9a-f]{16}/", asset)
         loaded = client.get(asset, headers=headers)
         assert loaded.status_code == 200, asset
         assert "{{" not in loaded.text, asset
@@ -262,7 +263,8 @@ def test_frontend_configuration_is_serialized_as_inert_json(webapp, monkeypatch)
     assert "gateway</script>" not in response.text
 
 
-@pytest.mark.parametrize("path", ["/", "/static/css/base.css", "/static/js/app.js", "/static/js/shared/model.js"])
+@pytest.mark.parametrize("path", ["/", "/static/css/base.css", "/static/js/app.js", "/static/js/shared/model.js",
+                                  "/assets/any-version/js/app.js"])
 def test_frontend_assets_follow_direct_and_ingress_authentication(tmp_path, monkeypatch, path):
     module = _reload_app(monkeypatch, tmp_path, AUTH_USERNAME="admin", AUTH_PASSWORD="secret")
     client = module.app.test_client()
@@ -271,6 +273,79 @@ def test_frontend_assets_follow_direct_and_ingress_authentication(tmp_path, monk
     assert client.get(path, auth=("admin", "secret")).status_code == 200
     assert client.get(path, headers={"X-Ingress-Path": "/api/hassio_ingress/test"},
                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"}).status_code == 200
+
+
+def _linked_files(webapp):
+    page = webapp.app.test_client().get("/")
+    return page, _FrontendDocument(page.text).assets
+
+
+def test_page_links_its_files_at_an_address_a_browser_can_keep(webapp):
+    client = webapp.app.test_client()
+    page, files = _linked_files(webapp)
+    versions = {file.split("/")[1] for file in files}
+
+    assert page.headers["Cache-Control"] == "no-cache", "the page itself names the current files"
+    assert len(versions) == 1 and all(file.startswith("assets/") for file in files)
+    for file in files:
+        kept = client.get("/" + file).cache_control
+        assert kept.max_age == 365 * 24 * 60 * 60 and kept.immutable
+        assert kept.private and not kept.public, "the app may sit behind a login"
+    imported = client.get(f"/assets/{versions.pop()}/js/shared/model.js")
+    assert imported.status_code == 200 and imported.cache_control.immutable, "a module's own imports too"
+
+
+def test_an_address_from_another_version_is_never_kept(webapp):
+    client = webapp.app.test_client()
+
+    for address in ("/assets/0123456789abcdef/js/app.js", "/static/js/app.js"):
+        reply = client.get(address)
+        assert reply.status_code == 200
+        assert reply.cache_control.no_cache and not reply.cache_control.immutable
+        assert reply.cache_control.max_age is None
+    assert client.get("/assets/0123456789abcdef/js/missing.js").status_code == 404
+    assert client.get("/assets/0123456789abcdef/%2e%2e/app.py").status_code == 404
+
+
+def test_a_changed_file_gets_a_new_address(webapp, tmp_path):
+    files = tmp_path / "static"
+    shutil.copytree(webapp.app.static_folder, files)
+    webapp.app.static_folder = str(files)
+    webapp._assets_seen = None
+    client = webapp.app.test_client()
+    script = files / "js" / "app.js"
+
+    before = webapp._assets_version()
+    assert webapp._assets_version() == before, "the same files keep their address"
+    script.write_text(script.read_text() + "\n// edited while the app runs\n")
+    after = webapp._assets_version()
+
+    assert after != before
+    assert f"assets/{after}/js/app.js" in client.get("/").text
+    assert client.get(f"/assets/{before}/js/app.js").cache_control.no_cache, "the old address is not kept"
+    assert client.get(f"/assets/{after}/js/app.js").cache_control.immutable
+
+    script.write_text(script.read_text() + "// edited again, before any page was loaded\n")
+    assert client.get(f"/assets/{after}/js/app.js").cache_control.no_cache, "nor is a file that changed since"
+
+
+def test_a_restart_names_files_by_their_contents_not_their_dates(webapp, tmp_path):
+    """An image rebuilt with fixed file dates must not reuse the old address for new code."""
+    files = tmp_path / "static"
+    shutil.copytree(webapp.app.static_folder, files)
+    webapp.app.static_folder = str(files)
+    webapp._assets_seen = None
+    script = files / "js" / "app.js"
+    stat = script.stat()
+    before = webapp._assets_version()
+
+    text = script.read_text()
+    script.write_text(text.replace("Application composition", "Application Composition", 1))
+    os.utime(script, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert script.stat().st_size == stat.st_size and script.read_text() != text
+    webapp._assets_seen = None   # a new process
+
+    assert webapp._assets_version() != before
 
 
 def test_qr_scheme_defaults_to_smartlife(tmp_path, monkeypatch):

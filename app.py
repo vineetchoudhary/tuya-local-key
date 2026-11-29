@@ -39,7 +39,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, jsonify, make_response, render_template, request, send_file, send_from_directory
 
 import device_cache
 import change_history
@@ -352,13 +352,63 @@ def _is_session_invalid_error(error):
     )
 
 
+# A year: a file at a versioned address never changes, so a browser need not ask again.
+ASSET_MAX_AGE_SECONDS = 365 * 24 * 60 * 60
+_assets_seen = None   # (each file's path, size and time, the version they hash to)
+
+
+def _assets_version():
+    """A name for the files under static/ as they are now.
+
+    The page links every file under this name, so a changed file gets a new
+    address and a browser can keep what it has without asking again. Every call
+    looks at the files, so an edit made while the app runs shows on reload and
+    is never kept under the old name. Their contents are hashed once, and again
+    only when one of them changed.
+    """
+    global _assets_seen
+    listed = []
+    for folder, _, names in os.walk(app.static_folder):
+        for name in names:
+            path = os.path.join(folder, name)
+            stat = os.stat(path)
+            listed.append((os.path.relpath(path, app.static_folder), stat.st_size, stat.st_mtime_ns))
+    listed.sort()
+    if _assets_seen is None or _assets_seen[0] != listed:
+        digest = hashlib.sha256()
+        for name, _, _ in listed:
+            content = Path(app.static_folder, name).read_bytes()
+            digest.update(f"{Path(name).as_posix()}\0{len(content)}\0".encode() + content)
+        _assets_seen = (listed, digest.hexdigest()[:16])
+    return _assets_seen[1]
+
+
 @app.get("/")
 def index():
     version = support_report.app_version()
     release_version = re.sub(r"^(\d+\.\d+)\.0$", r"\1", version)
-    return render_template("index.html", gateway_categories=sorted(lan_scan.GATEWAY_CATEGORIES),
-                           app_version=version, app_release_tag="v" + release_version,
-                           check_for_updates=CHECK_FOR_UPDATES, history_enabled=CHANGE_HISTORY)
+    response = make_response(render_template(
+        "index.html", gateway_categories=sorted(lan_scan.GATEWAY_CATEGORIES),
+        app_version=version, app_release_tag="v" + release_version,
+        check_for_updates=CHECK_FOR_UPDATES, history_enabled=CHANGE_HISTORY,
+        assets="assets/" + _assets_version()))
+    # The page names the current files, so it is the one thing always asked for again.
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@app.get("/assets/<version>/<path:filename>")
+def versioned_asset(version, filename):
+    """A file under static/, at the address the page gave it."""
+    current = version == _assets_version()
+    response = send_from_directory(app.static_folder, filename,
+                                   max_age=ASSET_MAX_AGE_SECONDS if current else None)
+    if current:
+        response.cache_control.immutable = True
+        # Not for a shared cache: the app may sit behind a login.
+        response.cache_control.public = False
+        response.cache_control.private = True
+    return response
 
 
 @app.get("/icon.png")

@@ -6,18 +6,18 @@
 <title>Tuya Local Key</title>
 <link rel="icon" href="icon.png" type="image/png">
 <link rel="apple-touch-icon" href="icon.png">
-<link rel="stylesheet" href="static/css/base.css">
-<link rel="stylesheet" href="static/css/header.css">
-<link rel="stylesheet" href="static/css/footer.css">
-<link rel="stylesheet" href="static/css/auth.css">
-<link rel="stylesheet" href="static/css/devices.css">
-<link rel="stylesheet" href="static/css/panel.css">
-<link rel="stylesheet" href="static/css/setup.css">
-<link rel="stylesheet" href="static/css/network.css">
-<link rel="stylesheet" href="static/css/troubleshoot.css">
-<link rel="stylesheet" href="static/css/values.css">
-<link rel="stylesheet" href="static/css/history.css">
-<link rel="stylesheet" href="static/css/utilities.css">
+<link rel="stylesheet" href="{{ assets }}/css/base.css">
+<link rel="stylesheet" href="{{ assets }}/css/header.css">
+<link rel="stylesheet" href="{{ assets }}/css/footer.css">
+<link rel="stylesheet" href="{{ assets }}/css/auth.css">
+<link rel="stylesheet" href="{{ assets }}/css/devices.css">
+<link rel="stylesheet" href="{{ assets }}/css/panel.css">
+<link rel="stylesheet" href="{{ assets }}/css/setup.css">
+<link rel="stylesheet" href="{{ assets }}/css/network.css">
+<link rel="stylesheet" href="{{ assets }}/css/troubleshoot.css">
+<link rel="stylesheet" href="{{ assets }}/css/values.css">
+<link rel="stylesheet" href="{{ assets }}/css/history.css">
+<link rel="stylesheet" href="{{ assets }}/css/utilities.css">
 </head>
 <body>
 {% include "partials/header.html" %}
@@ -31,6 +31,6 @@
 {% include "partials/logout.html" %}
 {% include "partials/panel.html" %}
 <script id="app-config" type="application/json">{{ {"gatewayCategories": gateway_categories, "checkForUpdates": check_for_updates, "changeHistory": history_enabled} | tojson }}</script>
-<script type="module" src="static/js/app.js"></script>
+<script type="module" src="{{ assets }}/js/app.js"></script>
 </body>
 </html>

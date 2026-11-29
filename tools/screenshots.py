@@ -449,7 +449,7 @@ def shot_scan(page, fx):
     page.click("#scanStart")
     page.wait_for_selector("#lanSummaryNotice")
     page.wait_for_function("""async () => {
-        const { isWatchingScan } = await import(new URL('static/js/features/network.js', document.baseURI).href);
+        const { isWatchingScan } = await import(new URL('features/network.js', document.querySelector('script[type=module]').src).href);
         return !isWatchingScan();
     }""")
     height = page.evaluate(
