@@ -1,6 +1,8 @@
 -r requirements-web.txt
 pytest>=8.0
 pytest-cov>=5.0
+# Runs the tests in parallel: pytest -n auto
+pytest-xdist>=3.5
 PyYAML>=6.0
 # Browser smoke tests (tests/test_ui.py). They also need a browser:
 #   python -m playwright install chromium

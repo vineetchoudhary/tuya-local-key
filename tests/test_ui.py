@@ -11,18 +11,15 @@ Chromium is preferred, falling back to a system Edge/Chrome install.
 
 import copy
 import csv
-import html
 import importlib
 import json
 import os
 import re
-import shutil
 import sys
 import threading
 import time
 import types
 from pathlib import Path
-from urllib.parse import quote
 
 import pytest
 
@@ -36,6 +33,7 @@ from werkzeug.serving import make_server  # noqa: E402
 
 import demo_devices  # noqa: E402
 import support_report  # noqa: E402
+import ui_gallery  # noqa: E402
 
 pytestmark = pytest.mark.ui
 
@@ -52,9 +50,8 @@ NEXT_RELEASE_URL = f"https://github.com/vineetchoudhary/tuya-local-key/releases/
 
 # Every test leaves a screenshot behind, gathered into a gallery you can open.
 # Local convenience only: CI runners set CI, and skip the whole thing.
-SHOTS_DIR = Path(os.environ.get(
-    "UI_SHOTS_DIR", Path(__file__).resolve().parents[1] / "test-results" / "ui"))
-SHOTS_ENABLED = not os.environ.get("CI")
+SHOTS_DIR = ui_gallery.SHOTS_DIR
+SHOTS_ENABLED = ui_gallery.ENABLED
 
 
 @pytest.fixture(scope="module")
@@ -116,68 +113,15 @@ def browser():
             launched.close()
 
 
-GALLERY_CSS = """
-  :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --fg:#1c2530;
-          --muted:#6b7684; --border:#e3e7ec; --ok:#1a9d51; --bad:#b03a3a; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg:#12161c; --card:#1b2129; --fg:#e6eaef; --muted:#9aa5b1;
-            --border:#2b333d; --ok:#38c172; --bad:#e06666; }
-  }
-  * { box-sizing: border-box; }
-  body { margin:0; padding:28px; background:var(--bg); color:var(--fg);
-         font:15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  h1 { font-size:19px; margin:0 0 4px; }
-  .summary { color:var(--muted); font-size:13.5px; margin-bottom:22px; }
-  .grid { display:grid; gap:18px; grid-template-columns:repeat(auto-fill, minmax(420px, 1fr)); }
-  figure { margin:0; background:var(--card); border:1px solid var(--border); border-radius:12px;
-           overflow:hidden; }
-  figcaption { display:flex; align-items:center; gap:9px; padding:11px 13px;
-               border-bottom:1px solid var(--border); font-size:13px; }
-  .name { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap:anywhere; }
-  .badge { flex:0 0 auto; font-size:11px; font-weight:700; letter-spacing:.04em;
-           padding:2px 8px; border-radius:999px; text-transform:uppercase; }
-  .pass { color:var(--ok); background:color-mix(in srgb, var(--ok) 14%, transparent); }
-  .fail { color:var(--bad); background:color-mix(in srgb, var(--bad) 14%, transparent); }
-  a.shot { display:block; }
-  img { display:block; width:100%; height:auto; }
-  figure.failed { border-color:var(--bad); }
-"""
-
-
 @pytest.fixture(scope="module")
-def gallery(request):
-    """Collects one screenshot per test and writes an index.html over them."""
+def gallery():
+    """Collects one screenshot per test. conftest.py indexes every process's shots once the run ends."""
     shots = []
     if SHOTS_ENABLED:
-        shutil.rmtree(SHOTS_DIR, ignore_errors=True)   # stale shots are worse than none
         SHOTS_DIR.mkdir(parents=True, exist_ok=True)
     yield shots
-    if not shots:
-        return
-    failed = [s for s in shots if s["status"] == "fail"]
-    cards = "\n".join(
-        f'<figure class="{"failed" if s["status"] == "fail" else ""}">'
-        f'<figcaption><span class="badge {s["status"]}">{s["status"]}</span>'
-        f'<span class="name">{html.escape(s["name"])}</span></figcaption>'
-        f'<a class="shot" href="{quote(s["file"], safe="")}" target="_blank">'
-        f'<img src="{quote(s["file"], safe="")}" alt="{html.escape(s["name"])}" loading="lazy"></a>'
-        f"</figure>"
-        for s in shots
-    )
-    index = SHOTS_DIR / "index.html"
-    index.write_text(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-        "<title>UI test screenshots</title>"
-        f"<style>{GALLERY_CSS}</style></head><body>"
-        f"<h1>UI test screenshots</h1>"
-        f'<div class="summary">{len(shots)} test(s) · {len(shots) - len(failed)} passed · '
-        f"{len(failed)} failed · newest run</div>"
-        f'<div class="grid">{cards}</div></body></html>',
-        encoding="utf-8",
-    )
-    reporter = request.config.pluginmanager.get_plugin("terminalreporter")
-    if reporter:
-        reporter.write_line(f"UI screenshots: {index}")
+    if shots:
+        ui_gallery.save_manifest(shots)
 
 
 @pytest.fixture()
@@ -209,7 +153,9 @@ def record_shot(page, gallery, node):
     status = "fail" if report is None or report.failed else "pass"
     # Parameter IDs can contain API paths. Keep each screenshot in one file.
     filename = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", node.name)
-    name = f"{len(gallery) + 1:02d}-{status}-{filename}.png"
+    # Its place in the whole run, which several processes can share.
+    order = node.session.items.index(node)
+    name = f"{order + 1:04d}-{status}-{filename}.png"
     try:
         # A fixed drawer belongs to the viewport. A full-page capture places it
         # partway down a scrolled mobile page instead of showing the visible UI.
@@ -217,7 +163,7 @@ def record_shot(page, gallery, node):
         page.screenshot(path=SHOTS_DIR / name, full_page=not panel_open)
     except PlaywrightError:
         return          # a dead page must not mask the test's own failure
-    gallery.append({"name": node.name, "status": status, "file": name})
+    gallery.append({"name": node.name, "status": status, "file": name, "order": order})
 
 
 def cell_texts(page, column):

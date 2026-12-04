@@ -170,6 +170,7 @@ else
   prepare_test_python
   run "$PYTHON_BIN" -m pip install -r requirements-dev.txt -r requirements-web.txt
   run "$PYTHON_BIN" -m pytest \
+    -n auto \
     --cov=app \
     --cov=tuya_devices \
     --cov=lan_scan \

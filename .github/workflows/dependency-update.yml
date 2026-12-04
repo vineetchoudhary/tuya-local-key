@@ -85,7 +85,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Run tests
-        run: pytest
+        run: pytest -n auto
 
       - name: Set up QEMU (for arm64)
         uses: docker/setup-qemu-action@v3
