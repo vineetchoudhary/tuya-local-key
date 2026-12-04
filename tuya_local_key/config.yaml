@@ -10,6 +10,17 @@ image: ghcr.io/vineetchoudhary/tuya-local-key
 init: false
 startup: application
 boot: manual
+# With Watchdog on, the Supervisor restarts the app when this port stops
+# answering. TCP, not HTTP: the Supervisor's check carries no ingress header,
+# so with AUTH_USERNAME set every HTTP page would answer 401.
+watchdog: tcp://[HOST]:[PORT:8000]
+# A working login and the device keys, with the key that decrypts them, stay
+# out of backups. Change history stays in: its docs recover it from a backup.
+backup_exclude:
+  - "*/session.json"
+  - "*/devices.cache"
+  - "*/lan.cache"
+  - "*/cache.key"
 ingress: true
 ingress_port: 8000
 ingress_entry: /

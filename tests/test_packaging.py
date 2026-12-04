@@ -1,6 +1,6 @@
 import re
 import struct
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -33,6 +33,27 @@ def test_home_assistant_metadata_matches_release_image():
     assert config["schema"]["AUTH_USERNAME"] == "str?"
     assert config["schema"]["AUTH_PASSWORD"] == "password?"
     assert config["schema"]["LAN_SUBNET"] == "str?"
+
+
+def test_the_watchdog_checks_the_app_port_without_logging_in():
+    config = yaml.safe_load((ROOT / "tuya_local_key" / "config.yaml").read_text())
+
+    # An HTTP check carries no ingress header, so with AUTH_USERNAME set it would get 401.
+    assert config["watchdog"] == f"tcp://[HOST]:[PORT:{config['ingress_port']}]"
+
+
+def test_backups_leave_out_the_login_and_device_keys_but_keep_history():
+    config = yaml.safe_load((ROOT / "tuya_local_key" / "config.yaml").read_text())
+    data = PurePosixPath("/data/addons/data/tuya_local_key")   # /data, as the Supervisor sees it
+
+    def excluded(name):
+        # The Supervisor tests each pattern with PurePath.match against that full path.
+        return any((data / name).match(pattern) for pattern in config["backup_exclude"])
+
+    assert all(excluded(name) for name in ("session.json", "devices.cache", "lan.cache", "cache.key"))
+    # The history docs recover a damaged history from a backup.
+    assert not any(excluded(name) for name in (
+        "change-history.enc", "history.key", "device-preferences.json", "options.json"))
 
 
 def test_release_version_is_consistent_across_metadata():

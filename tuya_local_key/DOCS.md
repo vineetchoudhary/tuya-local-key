@@ -4,7 +4,7 @@ Retrieve Smart Life / Tuya device local keys using QR-code login. No Tuya IoT de
 
 ## Usage
 
-1. Start the app and open it from the Home Assistant sidebar. Only administrators see it. Turn on **Start on boot** to keep it running after a restart.
+1. Start the app and open it from the Home Assistant sidebar. Only administrators see it. Turn on **Start on boot** to keep it running after a restart, and **Watchdog** to restart it automatically if it stops.
 2. Enter your Smart Life user code from **Me > Settings > Account and Security > User Code**.
 3. In Smart Life, tap **+ > Scan**, scan the QR code, and confirm login.
 4. View, copy, filter, or export your devices. Select a row for device details and local integration setup.
@@ -32,7 +32,9 @@ Set these options on the app's Configuration page:
 
 Ingress uses Home Assistant authentication. The direct `8000/tcp` port is disabled by default. If you enable it, set both `AUTH_USERNAME` and `AUTH_PASSWORD`. Ingress ignores them.
 
-Login data, cached device keys, and change history are stored in `/data`. Treat app backups as sensitive and restrict access to trusted Home Assistant users. Logging out deletes them all.
+Login data, cached device keys, and change history are stored in `/data`. Logging out deletes them all.
+
+Home Assistant backups leave out the saved login and the cached device list. After restoring a backup, log in again with a new QR code. Backups still hold change history, which records key changes, so treat them as sensitive and restrict access to trusted Home Assistant users.
 
 ## Documentation
 
