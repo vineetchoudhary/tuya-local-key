@@ -1,5 +1,6 @@
 import csv
 import json
+import logging
 import sys
 import stat
 import threading
@@ -884,6 +885,48 @@ def test_revoke_session_offline_never_logs_the_refresh_token(caplog):
 
     assert "net work error" in caplog.text, "the SDK did try to renew, and did log the failure"
     assert "refresh-token-value" not in caplog.text + str(caught.value)
+
+
+def test_a_device_fetch_never_logs_the_refresh_token(tmp_path, caplog):
+    """With the real SDK: a fetch that has to renew its token while Tuya is out of reach."""
+    import socket
+
+    import requests.exceptions
+
+    with socket.socket() as probe:   # a local port nothing listens on
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    session = dict(REVOKE_SESSION, endpoint=f"http://127.0.0.1:{port}", token_info={
+        "t": 0, "expire_time": 0, "uid": "uid", "access_token": "access-token-value",
+        "refresh_token": "refresh-token-value"})
+
+    with caplog.at_level("DEBUG"), pytest.raises(requests.exceptions.ConnectionError):
+        core.devices_from_session(session, tmp_path / "session.json")
+
+    assert "net work error" in caplog.text, "the SDK did try to renew, and did log the failure"
+    assert "/v1.0/m/token/<redacted>" in caplog.text
+    assert "refresh-token-value" not in caplog.text
+
+
+@pytest.mark.parametrize("logger,message,args", [
+    ("tuya_sharing", "net work error = %s",
+     (RuntimeError("Max retries exceeded with url: /v1.0/m/token/refresh-token-value?encdata=x"),)),
+    ("tuya_sharing", "response ret = %s",   # a renewal's decrypted reply, at debug level
+     ({"success": True, "result": {"accessToken": "access-token-value", "refreshToken": "refresh-token-value"}},)),
+    ("tuya_sharing", "response ret = %s",   # a device list, at debug level
+     ({"result": [{"id": "plug", "local_key": "device-local-key"}]},)),
+    ("tuya_sharing", 'reply {"localKey": "device-local-key"}', ()),
+    ("urllib3.connectionpool", '%s://%s:%s "%s %s %s" %s %s',   # urllib3's request line, at debug level
+     ("https", "apigw.example", 443, "GET", "/v1.0/m/token/refresh-token-value?encdata=x", "HTTP/1.1", 200, 10)),
+])
+def test_log_lines_from_the_sdk_never_carry_tokens_or_keys(logger, message, args):
+    log = logging.getLogger(logger)
+    record = log.makeRecord(logger, logging.DEBUG, __file__, 1, message, args, None)
+
+    assert log.filter(record), "the line is still written"
+    written = record.getMessage()
+    assert "<redacted>" in written
+    assert not any(secret in written for secret in ("refresh-token-value", "access-token-value", "device-local-key"))
 
 
 def test_atomic_write_replaces_content_at_owner_only_mode(tmp_path):

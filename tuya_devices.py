@@ -24,7 +24,9 @@ integration and make-all/tuya-local use.
 
 import argparse
 import json
+import logging
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -51,6 +53,48 @@ REQUEST_TIMEOUT_SECONDS = 60
 # How long a logout waits for Tuya, per request. Logging out has to stay quick
 # and work offline, so this is far shorter than a device fetch gets.
 REVOKE_TIMEOUT_SECONDS = 5
+
+# What the SDK and urllib3 can write to the log, and what gives a secret away:
+# the token renewal URL holds the refresh token, and a decrypted reply, logged
+# at debug level, holds tokens and local keys.
+SECRETS_IN_LOGS = (
+    re.compile(r"(/v1\.0/m/token/)[^\s/?'\"]+"),
+    re.compile(r"""(?i)(['"](?:access_?token|refresh_?token|local_?key)['"]\s*:\s*['"])[^'"]*"""),
+)
+LOGGERS_WITH_SECRETS = ("tuya_sharing", "urllib3.connectionpool")
+
+
+def _redact_secrets(record):
+    """A logging filter: the line is still written, without the secret.
+
+    The SDK logs a failed token renewal with the requests error, whose URL is
+    /v1.0/m/token/<refresh token>. That line reaches the add-on log on any
+    device fetch that renews a token while Tuya is out of reach.
+    """
+    try:
+        message = record.getMessage()
+    except Exception:
+        # It could not be written anyway, and logging's error report would
+        # print its arguments as they are.
+        return False
+    redacted = message
+    for pattern in SECRETS_IN_LOGS:
+        redacted = pattern.sub(r"\1<redacted>", redacted)
+    if redacted != message:
+        record.msg, record.args = redacted, None
+    return True
+
+
+def _keep_secrets_out_of_logs():
+    # On each logger, not on a handler, so it applies to every handler the app
+    # or a user adds.
+    for name in LOGGERS_WITH_SECRETS:
+        logger = logging.getLogger(name)
+        if _redact_secrets not in logger.filters:
+            logger.addFilter(_redact_secrets)
+
+
+_keep_secrets_out_of_logs()
 
 
 class LoginError(Exception):
