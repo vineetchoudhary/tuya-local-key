@@ -97,6 +97,7 @@ def test_dockerfile_has_home_assistant_labels_and_runtime_contract():
     assert "updates.py" in dockerfile
     assert "pyproject.toml" in dockerfile
     assert "lan_scan.py" in dockerfile
+    assert "COPY web ./web" in dockerfile, "app.py imports its routes from the web package"
     assert "COPY templates ./templates" in dockerfile
     assert "COPY static ./static" in dockerfile
     assert 'VOLUME ["/data"]' in dockerfile

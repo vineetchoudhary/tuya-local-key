@@ -16,6 +16,14 @@ from werkzeug.middleware.dispatcher import DispatcherMiddleware
 from werkzeug.test import Client
 from werkzeug.wrappers import Response
 
+import device_cache
+import device_preferences
+import device_values
+import lan_scan
+import support_report
+import tuya_devices as core
+from web import caches, common
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,11 +38,11 @@ def webapp(tmp_path, monkeypatch):
     app = importlib.reload(app)
     app.app.config.update(TESTING=True)
     # Logging out asks Tuya to end the login. No test may make that call.
-    monkeypatch.setattr(app.core, "revoke_session", lambda session: True)
-    with app._lock:
-        app._pending.clear()
-    with app._devices_cache_lock:
-        app._devices_cache = None
+    monkeypatch.setattr(core, "revoke_session", lambda session: True)
+    with app.state.pending_lock:
+        app.state.pending.clear()
+    with app.state.devices_cache_lock:
+        app.state.devices_cache = None
     return app
 
 
@@ -59,7 +67,7 @@ def test_update_status_detects_home_assistant_without_exposing_its_token(webapp,
         calls.append((version, kwargs))
         return {"available": False, "check_after_seconds": 3600}
 
-    monkeypatch.setattr(webapp._update_checker, "status", status)
+    monkeypatch.setattr(webapp.state.update_checker, "status", status)
     client = webapp.app.test_client()
     assert client.get("/").status_code == 200
     assert calls == [], "rendering the page must not wait for a release check"
@@ -74,7 +82,7 @@ def test_update_status_detects_home_assistant_without_exposing_its_token(webapp,
 
 def test_update_status_uses_the_apps_existing_authentication(tmp_path, monkeypatch):
     module = _reload_app(monkeypatch, tmp_path, AUTH_USERNAME="admin", AUTH_PASSWORD="secret")
-    monkeypatch.setattr(module._update_checker, "status", lambda *args, **kwargs: {"available": False})
+    monkeypatch.setattr(module.state.update_checker, "status", lambda *args, **kwargs: {"available": False})
     client = module.app.test_client()
     assert client.get("/api/updates").status_code == 401
     assert client.get("/api/updates", auth=("admin", "secret")).status_code == 200
@@ -91,7 +99,7 @@ def test_manual_update_endpoint_explicitly_bypasses_the_daily_cooldown(webapp, m
         calls.append(kwargs)
         return {"available": False}
 
-    monkeypatch.setattr(webapp._update_checker, "status", status)
+    monkeypatch.setattr(webapp.state.update_checker, "status", status)
     response = webapp.app.test_client().post("/api/updates/check")
     assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
     assert calls[0]["manual"] is True
@@ -100,7 +108,7 @@ def test_manual_update_endpoint_explicitly_bypasses_the_daily_cooldown(webapp, m
 def test_update_checks_are_enabled_by_default(tmp_path, monkeypatch):
     monkeypatch.delenv("CHECK_FOR_UPDATES", raising=False)
     module = _reload_app(monkeypatch, tmp_path)
-    assert module.CHECK_FOR_UPDATES is True
+    assert module.settings.CHECK_FOR_UPDATES is True
     response = module.app.test_client().get("/")
     assert json.loads(_FrontendDocument(response.text).config)["checkForUpdates"] is True
     assert 'id="footerCheckUpdates"' in response.text
@@ -112,7 +120,7 @@ def test_update_checks_are_enabled_by_default(tmp_path, monkeypatch):
 ])
 def test_update_check_environment_setting(tmp_path, monkeypatch, value, enabled):
     module = _reload_app(monkeypatch, tmp_path, CHECK_FOR_UPDATES=value)
-    assert module.CHECK_FOR_UPDATES is enabled
+    assert module.settings.CHECK_FOR_UPDATES is enabled
 
 
 @pytest.mark.parametrize("key,value,environment,enabled", [
@@ -125,7 +133,7 @@ def test_home_assistant_update_toggle_overrides_the_environment(tmp_path, monkey
     options = tmp_path / "options.json"
     options.write_text(json.dumps({key: value}))
     module = _reload_app(monkeypatch, tmp_path, CHECK_FOR_UPDATES=environment, HASS_OPTIONS_FILE=str(options))
-    assert module.CHECK_FOR_UPDATES is enabled
+    assert module.settings.CHECK_FOR_UPDATES is enabled
 
 
 @pytest.mark.parametrize("authentication", [False, True])
@@ -219,7 +227,7 @@ def test_frontend_asset_graph_loads_at_root_and_through_ingress(webapp, prefix):
     document = _FrontendDocument(response.text)
     assert not document.inline_code
     assert not document.inline_styles
-    assert json.loads(document.config)["gatewayCategories"] == sorted(webapp.lan_scan.GATEWAY_CATEGORIES)
+    assert json.loads(document.config)["gatewayCategories"] == sorted(lan_scan.GATEWAY_CATEGORIES)
     assert document.assets
     assert all(not asset.startswith(("/", "http:", "https:")) for asset in document.assets)
     pending = [urljoin(prefix + "/", asset) for asset in document.assets]
@@ -254,7 +262,7 @@ def test_change_history_setting_is_passed_to_the_frontend(tmp_path, monkeypatch,
 
 def test_frontend_configuration_is_serialized_as_inert_json(webapp, monkeypatch):
     categories = {"bridge", "gateway</script><script>alert(1)</script>"}
-    monkeypatch.setattr(webapp.lan_scan, "GATEWAY_CATEGORIES", categories)
+    monkeypatch.setattr(lan_scan, "GATEWAY_CATEGORIES", categories)
     response = webapp.app.test_client().get("/")
     document = _FrontendDocument(response.text)
     assert json.loads(document.config) == {"gatewayCategories": sorted(categories), "checkForUpdates": True,
@@ -311,14 +319,14 @@ def test_a_changed_file_gets_a_new_address(webapp, tmp_path):
     files = tmp_path / "static"
     shutil.copytree(webapp.app.static_folder, files)
     webapp.app.static_folder = str(files)
-    webapp._assets_seen = None
+    webapp.pages._assets_seen = None
     client = webapp.app.test_client()
     script = files / "js" / "app.js"
 
-    before = webapp._assets_version()
-    assert webapp._assets_version() == before, "the same files keep their address"
+    before = webapp.pages.assets_version(webapp.app.static_folder)
+    assert webapp.pages.assets_version(webapp.app.static_folder) == before, "the same files keep their address"
     script.write_text(script.read_text() + "\n// edited while the app runs\n")
-    after = webapp._assets_version()
+    after = webapp.pages.assets_version(webapp.app.static_folder)
 
     assert after != before
     assert f"assets/{after}/js/app.js" in client.get("/").text
@@ -334,18 +342,18 @@ def test_a_restart_names_files_by_their_contents_not_their_dates(webapp, tmp_pat
     files = tmp_path / "static"
     shutil.copytree(webapp.app.static_folder, files)
     webapp.app.static_folder = str(files)
-    webapp._assets_seen = None
+    webapp.pages._assets_seen = None
     script = files / "js" / "app.js"
     stat = script.stat()
-    before = webapp._assets_version()
+    before = webapp.pages.assets_version(webapp.app.static_folder)
 
     text = script.read_text()
     script.write_text(text.replace("Application composition", "Application Composition", 1))
     os.utime(script, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     assert script.stat().st_size == stat.st_size and script.read_text() != text
-    webapp._assets_seen = None   # a new process
+    webapp.pages._assets_seen = None   # a new process
 
-    assert webapp._assets_version() != before
+    assert webapp.pages.assets_version(webapp.app.static_folder) != before
 
 
 def test_qr_scheme_defaults_to_smartlife(tmp_path, monkeypatch):
@@ -356,7 +364,7 @@ def test_qr_scheme_defaults_to_smartlife(tmp_path, monkeypatch):
 
     app = importlib.reload(app)
 
-    assert app.QR_SCHEME == "smartlife"
+    assert app.settings.QR_SCHEME == "smartlife"
 
 
 def test_home_assistant_options_override_qr_scheme_environment(tmp_path, monkeypatch):
@@ -369,7 +377,7 @@ def test_home_assistant_options_override_qr_scheme_environment(tmp_path, monkeyp
 
     app = importlib.reload(app)
 
-    assert app.QR_SCHEME == "tuyaSmart"
+    assert app.settings.QR_SCHEME == "tuyaSmart"
 
 
 def test_dev_server_only_listens_on_this_machine(webapp, monkeypatch):
@@ -454,36 +462,36 @@ def test_ingress_headers_from_direct_clients_cannot_bypass_auth(tmp_path, monkey
     {"Origin": "http://attacker.example", "X-Requested-With": "XMLHttpRequest"},
 ])
 def test_other_websites_cannot_log_out_or_trigger_update_checks(webapp, monkeypatch, headers):
-    webapp.core.save_session(webapp.SESSION_FILE, {"user_code": "account"})
-    monkeypatch.setattr(webapp._update_checker, "status", lambda *a, **kw: pytest.fail("checked for updates"))
+    core.save_session(webapp.settings.SESSION_FILE, {"user_code": "account"})
+    monkeypatch.setattr(webapp.state.update_checker, "status", lambda *a, **kw: pytest.fail("checked for updates"))
     client = webapp.app.test_client()
     for path in ("/api/logout", "/api/updates/check"):
         response = client.post(path, headers=headers)
         assert response.status_code == 403 and response.json == {"error": "cross_site_request"}
-    assert os.path.isfile(webapp.SESSION_FILE)
+    assert os.path.isfile(webapp.settings.SESSION_FILE)
 
 
 @pytest.mark.parametrize("headers", [
     {}, {"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {"Origin": "http://localhost"},
 ])
 def test_the_page_itself_and_scripts_can_still_log_out(webapp, headers):
-    webapp.core.save_session(webapp.SESSION_FILE, {"user_code": "account"})
+    core.save_session(webapp.settings.SESSION_FILE, {"user_code": "account"})
     assert webapp.app.test_client().post("/api/logout", headers=headers).status_code == 200
-    assert not os.path.exists(webapp.SESSION_FILE)
+    assert not os.path.exists(webapp.settings.SESSION_FILE)
 
 
 def test_the_page_still_works_behind_a_plain_http_proxy_that_rewrites_host(webapp):
     """Over plain HTTP browsers send Origin but no Sec-Fetch-Site, and nginx's
     default proxy_pass replaces Host, so only the page's own header gets through."""
-    webapp.core.save_session(webapp.SESSION_FILE, {"user_code": "account"})
+    core.save_session(webapp.settings.SESSION_FILE, {"user_code": "account"})
     client = webapp.app.test_client()
     proxied = {"headers": {"Origin": "http://tuya.lan"}, "environ_overrides": {"HTTP_HOST": "127.0.0.1:8000"}}
     assert client.post("/api/logout", **proxied).status_code == 403
-    assert os.path.isfile(webapp.SESSION_FILE)
+    assert os.path.isfile(webapp.settings.SESSION_FILE)
 
     proxied["headers"]["X-Requested-With"] = "tuya-local-key"
     assert client.post("/api/logout", **proxied).status_code == 200
-    assert not os.path.exists(webapp.SESSION_FILE)
+    assert not os.path.exists(webapp.settings.SESSION_FILE)
 
 
 @pytest.mark.parametrize("method,path", [
@@ -524,8 +532,8 @@ def test_login_start_validates_user_code(webapp):
 
 
 def test_login_start_stores_pending_token_and_returns_qr(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.core, "mint_qr_token", lambda user_code: "demo-token")
-    monkeypatch.setattr(webapp.core, "qr_png_bytes", lambda content: b"png-bytes")
+    monkeypatch.setattr(core, "mint_qr_token", lambda user_code: "demo-token")
+    monkeypatch.setattr(core, "qr_png_bytes", lambda content: b"png-bytes")
 
     response = webapp.app.test_client().post(
         "/api/login/start", json={"user_code": "user-code"}
@@ -534,15 +542,15 @@ def test_login_start_stores_pending_token_and_returns_qr(webapp, monkeypatch):
     assert response.status_code == 200
     assert response.json["token"] == "demo-token"
     assert response.json["qr"].startswith("data:image/png;base64,")
-    with webapp._lock:
-        assert webapp._pending["demo-token"]["user_code"] == "user-code"
+    with webapp.state.pending_lock:
+        assert webapp.state.pending["demo-token"]["user_code"] == "user-code"
 
 
 def test_login_start_returns_tuya_errors(webapp, monkeypatch):
     monkeypatch.setattr(
-        webapp.core,
+        core,
         "mint_qr_token",
-        lambda user_code: (_ for _ in ()).throw(webapp.core.LoginError("bad code")),
+        lambda user_code: (_ for _ in ()).throw(core.LoginError("bad code")),
     )
 
     response = webapp.app.test_client().post(
@@ -553,7 +561,7 @@ def test_login_start_returns_tuya_errors(webapp, monkeypatch):
     assert response.json == {"error": "bad code"}
 
     monkeypatch.setattr(
-        webapp.core,
+        core,
         "mint_qr_token",
         lambda user_code: (_ for _ in ()).throw(RuntimeError("offline")),
     )
@@ -574,10 +582,10 @@ def test_login_poll_uses_post_body_not_query_string(webapp):
 
 
 def test_login_poll_expires_old_pending_token(webapp):
-    with webapp._lock:
-        webapp._pending["old-token"] = {
+    with webapp.state.pending_lock:
+        webapp.state.pending["old-token"] = {
             "user_code": "user-code",
-            "created_at": time.time() - webapp.PENDING_LOGIN_TTL_SECONDS - 1,
+            "created_at": time.time() - webapp.settings.PENDING_LOGIN_TTL_SECONDS - 1,
         }
 
     response = webapp.app.test_client().post(
@@ -585,14 +593,14 @@ def test_login_poll_expires_old_pending_token(webapp):
     )
 
     assert response.status_code == 404
-    with webapp._lock:
-        assert "old-token" not in webapp._pending
+    with webapp.state.pending_lock:
+        assert "old-token" not in webapp.state.pending
 
 
 def test_login_poll_returns_pending_for_unconfirmed_login(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.core, "poll_login", lambda token, user_code: None)
-    with webapp._lock:
-        webapp._pending["demo-token"] = {
+    monkeypatch.setattr(core, "poll_login", lambda token, user_code: None)
+    with webapp.state.pending_lock:
+        webapp.state.pending["demo-token"] = {
             "user_code": "user-code",
             "created_at": time.time(),
         }
@@ -612,10 +620,10 @@ def test_login_poll_saves_confirmed_session(webapp, monkeypatch):
         "endpoint": "endpoint",
         "token_info": {"access_token": "token"},
     }
-    monkeypatch.setattr(webapp.core, "poll_login", lambda token, user_code: session)
+    monkeypatch.setattr(core, "poll_login", lambda token, user_code: session)
 
-    with webapp._lock:
-        webapp._pending["demo-token"] = {
+    with webapp.state.pending_lock:
+        webapp.state.pending["demo-token"] = {
             "user_code": "user-code",
             "created_at": time.time(),
         }
@@ -626,9 +634,9 @@ def test_login_poll_saves_confirmed_session(webapp, monkeypatch):
 
     assert response.status_code == 200
     assert response.json == {"status": "confirmed"}
-    assert webapp.core.load_session(os.environ["SESSION_FILE"]) == session
-    with webapp._lock:
-        assert "demo-token" not in webapp._pending
+    assert core.load_session(os.environ["SESSION_FILE"]) == session
+    with webapp.state.pending_lock:
+        assert "demo-token" not in webapp.state.pending
 
 
 def test_login_poll_returns_json_when_session_save_fails(webapp, monkeypatch):
@@ -638,14 +646,14 @@ def test_login_poll_returns_json_when_session_save_fails(webapp, monkeypatch):
         "endpoint": "endpoint",
         "token_info": {"access_token": "token"},
     }
-    monkeypatch.setattr(webapp.core, "poll_login", lambda token, user_code: session)
+    monkeypatch.setattr(core, "poll_login", lambda token, user_code: session)
 
     def fail_save(path, data):
         raise PermissionError("cannot write session")
 
-    monkeypatch.setattr(webapp.core, "save_session", fail_save)
-    with webapp._lock:
-        webapp._pending["demo-token"] = {
+    monkeypatch.setattr(core, "save_session", fail_save)
+    with webapp.state.pending_lock:
+        webapp.state.pending["demo-token"] = {
             "user_code": "user-code",
             "created_at": time.time(),
         }
@@ -667,12 +675,12 @@ def test_devices_requires_session(webapp):
 
 
 def test_devices_returns_fetch_failed_for_transient_error(webapp, monkeypatch):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
 
     def fail_devices_from_session(session, session_file):
         raise RuntimeError("offline")
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", fail_devices_from_session)
+    monkeypatch.setattr(core, "devices_from_session", fail_devices_from_session)
 
     response = webapp.app.test_client().get("/api/devices")
 
@@ -695,7 +703,7 @@ def test_devices_returns_fetch_failed_for_transient_error(webapp, monkeypatch):
 def test_session_invalid_error_classifier_recognizes_relogin_errors(webapp, code, message):
     error = SimpleNamespace(error_code=code, error_message=message)
 
-    assert webapp._is_session_invalid_error(error) is True
+    assert common.is_session_invalid_error(error) is True
 
 
 @pytest.mark.parametrize(
@@ -714,7 +722,7 @@ def test_session_invalid_error_classifier_recognizes_relogin_errors(webapp, code
 def test_session_invalid_error_classifier_ignores_retry_or_config_errors(webapp, code, message):
     error = SimpleNamespace(error_code=code, error_message=message)
 
-    assert webapp._is_session_invalid_error(error) is False
+    assert common.is_session_invalid_error(error) is False
 
 
 class TokenExpiredError(Exception):
@@ -723,34 +731,34 @@ class TokenExpiredError(Exception):
 
 
 def test_devices_returns_session_invalid_when_there_is_no_snapshot(webapp, monkeypatch):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
 
     def fail_devices_from_session(session, session_file):
         raise TokenExpiredError()
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", fail_devices_from_session)
+    monkeypatch.setattr(core, "devices_from_session", fail_devices_from_session)
 
     response = webapp.app.test_client().get("/api/devices?refresh=1")
 
     assert response.status_code == 401
     assert response.json == {"error": "session_invalid"}
-    assert webapp._devices_cache is None
+    assert webapp.state.devices_cache is None
 
 
 def test_expired_session_still_serves_the_snapshot(webapp, monkeypatch):
     """Local keys outlive the login, so an expired session shows the saved list."""
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
-    with webapp._devices_cache_lock:
-        webapp._devices_cache = {
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    with webapp.state.devices_cache_lock:
+        webapp.state.devices_cache = {
             "body": {"devices": [{"name": "Old Device"}]},
             "cached_at": time.time(),
-            "session_key": webapp._session_cache_key({"token_info": {}}),
+            "session_key": common.session_cache_key({"token_info": {}}),
         }
 
     def fail_devices_from_session(session, session_file):
         raise TokenExpiredError()
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", fail_devices_from_session)
+    monkeypatch.setattr(core, "devices_from_session", fail_devices_from_session)
 
     response = webapp.app.test_client().get("/api/devices?refresh=1")
 
@@ -759,13 +767,13 @@ def test_expired_session_still_serves_the_snapshot(webapp, monkeypatch):
     assert response.json["stale"] is True
     assert response.json["stale_reason"] == "session_invalid"
     assert response.json["refresh_failed"] is True
-    assert webapp._devices_cache is not None, "the saved keys are still good"
+    assert webapp.state.devices_cache is not None, "the saved keys are still good"
 
 
 def test_devices_response_keeps_field_order(webapp, monkeypatch):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
     monkeypatch.setattr(
-        webapp.core,
+        core,
         "devices_from_session",
         lambda session, session_file: [SimpleNamespace(
             name="Kitchen Plug", id="device-1", local_key="key", online=True,
@@ -782,19 +790,19 @@ def test_devices_response_keeps_field_order(webapp, monkeypatch):
 
 
 def test_devices_ignores_cache_for_different_session(webapp, monkeypatch):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
-    with webapp._devices_cache_lock:
-        webapp._devices_cache = {
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    with webapp.state.devices_cache_lock:
+        webapp.state.devices_cache = {
             "body": {"devices": [{"name": "Old Device"}]},
             "cached_at": time.time(),
             "session_key": ("different-session",),
         }
     monkeypatch.setattr(
-        webapp.core,
+        core,
         "devices_from_session",
         lambda session, session_file: [SimpleNamespace(name="Fresh Device")],
     )
-    monkeypatch.setattr(webapp.core, "web_dict", lambda device: {"name": device.name})
+    monkeypatch.setattr(core, "web_dict", lambda device: {"name": device.name})
 
     response = webapp.app.test_client().get("/api/devices")
 
@@ -803,15 +811,15 @@ def test_devices_ignores_cache_for_different_session(webapp, monkeypatch):
 
 
 def test_devices_fetch_runs_outside_cache_lock(webapp, monkeypatch):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
 
     def fake_devices_from_session(session, session_file):
-        assert webapp._devices_cache_lock.acquire(blocking=False)
-        webapp._devices_cache_lock.release()
+        assert webapp.state.devices_cache_lock.acquire(blocking=False)
+        webapp.state.devices_cache_lock.release()
         return [SimpleNamespace(name="Fresh Device")]
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", fake_devices_from_session)
-    monkeypatch.setattr(webapp.core, "web_dict", lambda device: {"name": device.name})
+    monkeypatch.setattr(core, "devices_from_session", fake_devices_from_session)
+    monkeypatch.setattr(core, "web_dict", lambda device: {"name": device.name})
 
     response = webapp.app.test_client().get("/api/devices")
 
@@ -819,7 +827,7 @@ def test_devices_fetch_runs_outside_cache_lock(webapp, monkeypatch):
 
 
 def test_concurrent_device_fetches_are_single_flighted(webapp, monkeypatch):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
     calls = []
     in_fetch = threading.Event()
     release = threading.Event()
@@ -830,8 +838,8 @@ def test_concurrent_device_fetches_are_single_flighted(webapp, monkeypatch):
         release.wait(2)
         return [SimpleNamespace(name="Fresh Device")]
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", blocking_fetch)
-    monkeypatch.setattr(webapp.core, "web_dict", lambda device: {"name": device.name})
+    monkeypatch.setattr(core, "devices_from_session", blocking_fetch)
+    monkeypatch.setattr(core, "web_dict", lambda device: {"name": device.name})
 
     results = {}
 
@@ -857,15 +865,15 @@ def test_concurrent_device_fetches_are_single_flighted(webapp, monkeypatch):
 
 
 def test_devices_response_is_cached_until_refresh(webapp, monkeypatch):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
     calls = []
 
     def fake_devices_from_session(session, session_file):
         calls.append(session_file)
         return [SimpleNamespace(name=f"Device {len(calls)}")]
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", fake_devices_from_session)
-    monkeypatch.setattr(webapp.core, "web_dict", lambda device: {"name": device.name})
+    monkeypatch.setattr(core, "devices_from_session", fake_devices_from_session)
+    monkeypatch.setattr(core, "web_dict", lambda device: {"name": device.name})
     client = webapp.app.test_client()
 
     first = client.get("/api/devices")
@@ -883,23 +891,23 @@ def test_devices_response_is_cached_until_refresh(webapp, monkeypatch):
 
 def test_devices_refresh_failure_returns_stale_cache(webapp, monkeypatch):
     session = {"token_info": {}}
-    webapp.core.save_session(os.environ["SESSION_FILE"], session)
+    core.save_session(os.environ["SESSION_FILE"], session)
     cached_body = {
         "devices": [{"name": "Cached Device"}],
         "cached_at": 1_000.0,
-        "cache_expires_at": 1_000.0 + webapp.DEVICE_CACHE_TTL_SECONDS,
+        "cache_expires_at": 1_000.0 + webapp.settings.DEVICE_CACHE_TTL_SECONDS,
     }
-    with webapp._devices_cache_lock:
-        webapp._devices_cache = {
+    with webapp.state.devices_cache_lock:
+        webapp.state.devices_cache = {
             "body": cached_body,
             "cached_at": 1_000.0,
-            "session_key": webapp._session_cache_key(session),
+            "session_key": common.session_cache_key(session),
         }
 
     def fail_devices_from_session(session, session_file):
         raise RuntimeError("offline")
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", fail_devices_from_session)
+    monkeypatch.setattr(core, "devices_from_session", fail_devices_from_session)
 
     response = webapp.app.test_client().get("/api/devices?refresh=1")
 
@@ -907,21 +915,21 @@ def test_devices_refresh_failure_returns_stale_cache(webapp, monkeypatch):
     assert response.json == {
         **cached_body, "stale": True, "stale_reason": "fetch_failed", "refresh_failed": True,
     }
-    assert webapp._devices_cache["body"] == cached_body
+    assert webapp.state.devices_cache["body"] == cached_body
 
 
 def test_devices_uses_fetch_completion_time_for_cache(webapp, monkeypatch):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
     # Request start, then fetch completion; anything after (the cache write
     # stamps its own token) keeps the last reading.
     times = [1_000.0, 1_005.0]
-    monkeypatch.setattr(webapp.time, "time", lambda: times.pop(0) if len(times) > 1 else times[0])
+    monkeypatch.setattr(time, "time", lambda: times.pop(0) if len(times) > 1 else times[0])
     monkeypatch.setattr(
-        webapp.core,
+        core,
         "devices_from_session",
         lambda session, session_file: [SimpleNamespace(name="Fresh Device")],
     )
-    monkeypatch.setattr(webapp.core, "web_dict", lambda device: {"name": device.name})
+    monkeypatch.setattr(core, "web_dict", lambda device: {"name": device.name})
 
     response = webapp.app.test_client().get("/api/devices")
 
@@ -930,7 +938,7 @@ def test_devices_uses_fetch_completion_time_for_cache(webapp, monkeypatch):
 
 
 def test_devices_cache_expires_after_ttl(webapp, monkeypatch):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
     current_time = [1_000.0]
     calls = []
 
@@ -938,13 +946,13 @@ def test_devices_cache_expires_after_ttl(webapp, monkeypatch):
         calls.append(session_file)
         return [SimpleNamespace(name=f"Device {len(calls)}")]
 
-    monkeypatch.setattr(webapp.time, "time", lambda: current_time[0])
-    monkeypatch.setattr(webapp.core, "devices_from_session", fake_devices_from_session)
-    monkeypatch.setattr(webapp.core, "web_dict", lambda device: {"name": device.name})
+    monkeypatch.setattr(time, "time", lambda: current_time[0])
+    monkeypatch.setattr(core, "devices_from_session", fake_devices_from_session)
+    monkeypatch.setattr(core, "web_dict", lambda device: {"name": device.name})
     client = webapp.app.test_client()
 
     first = client.get("/api/devices")
-    current_time[0] += webapp.DEVICE_CACHE_TTL_SECONDS - 1
+    current_time[0] += webapp.settings.DEVICE_CACHE_TTL_SECONDS - 1
     cached = client.get("/api/devices")
     current_time[0] += 2
     expired = client.get("/api/devices")
@@ -956,14 +964,14 @@ def test_devices_cache_expires_after_ttl(webapp, monkeypatch):
 
 
 def test_logout_clears_session_and_pending_logins(webapp):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
-    with webapp._lock:
-        webapp._pending["demo-token"] = {
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    with webapp.state.pending_lock:
+        webapp.state.pending["demo-token"] = {
             "user_code": "user-code",
             "created_at": time.time(),
         }
-    with webapp._devices_cache_lock:
-        webapp._devices_cache = {
+    with webapp.state.devices_cache_lock:
+        webapp.state.devices_cache = {
             "body": {"devices": []},
             "cached_at": time.time(),
             "session_key": ("demo",),
@@ -974,12 +982,12 @@ def test_logout_clears_session_and_pending_logins(webapp):
     assert response.status_code == 200
     assert response.json == {"ok": True, "revoked": True}
     assert not os.path.exists(os.environ["SESSION_FILE"])
-    assert webapp._pending == {}
-    assert webapp._devices_cache is None
+    assert webapp.state.pending == {}
+    assert webapp.state.devices_cache is None
 
 
 def test_logout_ok_when_session_file_is_missing(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.core, "revoke_session", lambda session: pytest.fail("no login to end"))
+    monkeypatch.setattr(core, "revoke_session", lambda session: pytest.fail("no login to end"))
 
     response = webapp.app.test_client().post("/api/logout")
 
@@ -989,16 +997,16 @@ def test_logout_ok_when_session_file_is_missing(webapp, monkeypatch):
 
 def test_logout_asks_tuya_to_end_the_login_once_it_is_gone_here(webapp, monkeypatch):
     saved = {"user_code": "account", "terminal_id": "terminal", "token_info": {"access_token": "live"}}
-    webapp.core.save_session(webapp.SESSION_FILE, saved)
+    core.save_session(webapp.settings.SESSION_FILE, saved)
     seen = []
 
     def revoke(session):
         # The local logout is finished, and no lock waits on the cloud request.
-        seen.append((session, os.path.exists(webapp.SESSION_FILE),
-                     webapp._account_lock.locked(), webapp._devices_fetch_lock.locked()))
+        seen.append((session, os.path.exists(webapp.settings.SESSION_FILE),
+                     webapp.state.account_lock.locked(), webapp.state.devices_fetch_lock.locked()))
         return True
 
-    monkeypatch.setattr(webapp.core, "revoke_session", revoke)
+    monkeypatch.setattr(core, "revoke_session", revoke)
 
     response = webapp.app.test_client().post("/api/logout")
 
@@ -1020,18 +1028,18 @@ def _tuya_answers(outcome):
     (TokenExpiredError(), True),                   # the login had already expired there
 ])
 def test_logout_reports_whether_the_login_still_works_at_tuya(webapp, monkeypatch, outcome, revoked):
-    webapp.core.save_session(webapp.SESSION_FILE, {"user_code": "account"})
-    monkeypatch.setattr(webapp.core, "revoke_session", _tuya_answers(outcome))
+    core.save_session(webapp.settings.SESSION_FILE, {"user_code": "account"})
+    monkeypatch.setattr(core, "revoke_session", _tuya_answers(outcome))
 
     response = webapp.app.test_client().post("/api/logout")
 
     assert response.status_code == 200 and response.json == {"ok": True, "revoked": revoked}
-    assert not os.path.exists(webapp.SESSION_FILE), "an unreachable Tuya must not block the local logout"
+    assert not os.path.exists(webapp.settings.SESSION_FILE), "an unreachable Tuya must not block the local logout"
 
 
 def test_logout_never_logs_what_the_failed_request_said(webapp, monkeypatch, caplog):
-    webapp.core.save_session(webapp.SESSION_FILE, {"user_code": "account"})
-    monkeypatch.setattr(webapp.core, "revoke_session", _tuya_answers(
+    core.save_session(webapp.settings.SESSION_FILE, {"user_code": "account"})
+    monkeypatch.setattr(core, "revoke_session", _tuya_answers(
         RuntimeError("Max retries exceeded with url: /v1.0/m/token/refresh-token-value")))
 
     with caplog.at_level("WARNING"):
@@ -1041,8 +1049,8 @@ def test_logout_never_logs_what_the_failed_request_said(webapp, monkeypatch, cap
 
 
 def test_logout_keeps_a_history_problem_and_the_tuya_answer_apart(webapp, monkeypatch):
-    webapp.core.save_session(webapp.SESSION_FILE, {"user_code": "account"})
-    monkeypatch.setattr(webapp, "_purge_history", lambda: "history_delete_failed")
+    core.save_session(webapp.settings.SESSION_FILE, {"user_code": "account"})
+    monkeypatch.setattr(webapp.history, "purge_history", lambda: "history_delete_failed")
 
     response = webapp.app.test_client().post("/api/logout")
 
@@ -1055,15 +1063,15 @@ def test_logout_keeps_a_history_problem_and_the_tuya_answer_apart(webapp, monkey
 # --------------------------------------------------------------------------- #
 def _serve_devices(webapp, monkeypatch, calls, name="Kitchen Plug", key="s3cret-key"):
     """Log the fixture in and count how often the list is fetched from Tuya."""
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
 
     def fake_devices_from_session(session, session_file):
         calls.append(session_file)
         return [SimpleNamespace(name=name, local_key=key)]
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", fake_devices_from_session)
+    monkeypatch.setattr(core, "devices_from_session", fake_devices_from_session)
     monkeypatch.setattr(
-        webapp.core, "web_dict", lambda d: {"name": d.name, "local_key": d.local_key}
+        core, "web_dict", lambda d: {"name": d.name, "local_key": d.local_key}
     )
 
 
@@ -1091,7 +1099,7 @@ def test_a_list_stored_by_an_older_version_loses_the_sdk_only_fields(webapp, mon
     calls = []
     _serve_devices(webapp, monkeypatch, calls)
     # 4.2 and earlier stored the SDK's own set_up flag as if Tuya had reported it.
-    monkeypatch.setattr(webapp.core, "web_dict", lambda d: {"name": d.name, "set_up": False, "sub": False})
+    monkeypatch.setattr(core, "web_dict", lambda d: {"name": d.name, "set_up": False, "sub": False})
     assert webapp.app.test_client().get("/api/devices").json["devices"][0]["set_up"] is False
 
     response = _restart(webapp).app.test_client().get("/api/devices")
@@ -1104,7 +1112,7 @@ def test_stored_devices_are_encrypted_at_rest(webapp, monkeypatch):
     _serve_devices(webapp, monkeypatch, [])
     webapp.app.test_client().get("/api/devices")
 
-    blob = Path(webapp.DEVICE_CACHE_FILE).read_bytes()
+    blob = Path(webapp.settings.DEVICE_CACHE_FILE).read_bytes()
 
     assert b"s3cret-key" not in blob
     assert b"Kitchen Plug" not in blob
@@ -1114,9 +1122,9 @@ def test_stored_devices_are_ignored_after_switching_accounts(webapp, monkeypatch
     calls = []
     _serve_devices(webapp, monkeypatch, calls)
     webapp.app.test_client().get("/api/devices")
-    assert os.path.exists(webapp.DEVICE_CACHE_FILE)
+    assert os.path.exists(webapp.settings.DEVICE_CACHE_FILE)
 
-    webapp.core.save_session(
+    core.save_session(
         os.environ["SESSION_FILE"], {"user_code": "somebody-else", "token_info": {}}
     )
     response = _restart(webapp).app.test_client().get("/api/devices")
@@ -1129,8 +1137,8 @@ def test_unreadable_stored_devices_fall_back_to_a_fetch(webapp, monkeypatch):
     calls = []
     _serve_devices(webapp, monkeypatch, calls)
     webapp.app.test_client().get("/api/devices")
-    assert os.path.exists(webapp.DEVICE_CACHE_FILE)
-    Path(webapp.DEVICE_CACHE_FILE).write_bytes(b"not a fernet token")
+    assert os.path.exists(webapp.settings.DEVICE_CACHE_FILE)
+    Path(webapp.settings.DEVICE_CACHE_FILE).write_bytes(b"not a fernet token")
 
     response = _restart(webapp).app.test_client().get("/api/devices")
 
@@ -1142,14 +1150,14 @@ def test_unreadable_stored_devices_fall_back_to_a_fetch(webapp, monkeypatch):
 def test_stored_devices_expire_after_24_hours(webapp, monkeypatch):
     calls = []
     now = [1_000.0]
-    monkeypatch.setattr(webapp.time, "time", lambda: now[0])
+    monkeypatch.setattr(time, "time", lambda: now[0])
     _serve_devices(webapp, monkeypatch, calls)
     webapp.app.test_client().get("/api/devices")
-    assert os.path.exists(webapp.DEVICE_CACHE_FILE)
+    assert os.path.exists(webapp.settings.DEVICE_CACHE_FILE)
 
-    now[0] += webapp.DEVICE_CACHE_TTL_SECONDS + 1
+    now[0] += webapp.settings.DEVICE_CACHE_TTL_SECONDS + 1
     restarted = _restart(webapp)
-    monkeypatch.setattr(restarted.time, "time", lambda: now[0])
+    monkeypatch.setattr(time, "time", lambda: now[0])
     response = restarted.app.test_client().get("/api/devices")
 
     assert response.status_code == 200
@@ -1159,26 +1167,26 @@ def test_stored_devices_expire_after_24_hours(webapp, monkeypatch):
 def test_logout_removes_the_stored_devices_and_their_key(webapp, monkeypatch):
     _serve_devices(webapp, monkeypatch, [])
     webapp.app.test_client().get("/api/devices")
-    assert os.path.exists(webapp.DEVICE_CACHE_FILE)
+    assert os.path.exists(webapp.settings.DEVICE_CACHE_FILE)
 
     response = webapp.app.test_client().post("/api/logout")
 
     assert response.status_code == 200
-    assert not os.path.exists(webapp.DEVICE_CACHE_FILE)
-    assert not os.path.exists(webapp.DEVICE_CACHE_KEY_FILE)
+    assert not os.path.exists(webapp.settings.DEVICE_CACHE_FILE)
+    assert not os.path.exists(webapp.settings.DEVICE_CACHE_KEY_FILE)
 
 
 def test_confirmed_login_removes_the_previous_stored_devices(webapp, monkeypatch):
     _serve_devices(webapp, monkeypatch, [])
     webapp.app.test_client().get("/api/devices")
-    assert os.path.exists(webapp.DEVICE_CACHE_FILE)
+    assert os.path.exists(webapp.settings.DEVICE_CACHE_FILE)
 
     monkeypatch.setattr(
-        webapp.core, "poll_login",
+        core, "poll_login",
         lambda token, user_code: {"user_code": user_code, "token_info": {}},
     )
-    with webapp._lock:
-        webapp._pending["demo-token"] = {
+    with webapp.state.pending_lock:
+        webapp.state.pending["demo-token"] = {
             "user_code": "user-code",
             "created_at": time.time(),
         }
@@ -1188,8 +1196,8 @@ def test_confirmed_login_removes_the_previous_stored_devices(webapp, monkeypatch
     )
 
     assert response.json == {"status": "confirmed"}
-    assert not os.path.exists(webapp.DEVICE_CACHE_FILE)
-    assert not os.path.exists(webapp.DEVICE_CACHE_KEY_FILE)
+    assert not os.path.exists(webapp.settings.DEVICE_CACHE_FILE)
+    assert not os.path.exists(webapp.settings.DEVICE_CACHE_KEY_FILE)
 
 
 def test_device_cache_off_keeps_the_list_in_memory_only(tmp_path, monkeypatch):
@@ -1210,14 +1218,14 @@ def test_device_cache_off_keeps_the_list_in_memory_only(tmp_path, monkeypatch):
     assert first.status_code == 200
     assert second.json == first.json
     assert len(calls) == 1, "the in-memory cache still applies"
-    assert not os.path.exists(app.DEVICE_CACHE_FILE)
-    assert not os.path.exists(app.DEVICE_CACHE_KEY_FILE)
+    assert not os.path.exists(app.settings.DEVICE_CACHE_FILE)
+    assert not os.path.exists(app.settings.DEVICE_CACHE_KEY_FILE)
 
 
 def test_turning_the_device_cache_off_removes_an_existing_one(webapp, monkeypatch, tmp_path):
     _serve_devices(webapp, monkeypatch, [])
     webapp.app.test_client().get("/api/devices")
-    assert os.path.exists(webapp.DEVICE_CACHE_FILE)
+    assert os.path.exists(webapp.settings.DEVICE_CACHE_FILE)
 
     monkeypatch.setenv("DEVICE_CACHE", "off")
     restarted = _restart(webapp)
@@ -1225,20 +1233,20 @@ def test_turning_the_device_cache_off_removes_an_existing_one(webapp, monkeypatc
     response = restarted.app.test_client().get("/api/devices")
 
     assert response.status_code == 200
-    assert not os.path.exists(restarted.DEVICE_CACHE_FILE)
-    assert not os.path.exists(restarted.DEVICE_CACHE_KEY_FILE)
+    assert not os.path.exists(restarted.settings.DEVICE_CACHE_FILE)
+    assert not os.path.exists(restarted.settings.DEVICE_CACHE_KEY_FILE)
 
 
 def test_device_cache_paths_default_beside_the_session(webapp, tmp_path):
-    assert webapp.DEVICE_CACHE_FILE == str(tmp_path / "devices.cache")
-    assert webapp.DEVICE_CACHE_KEY_FILE == str(tmp_path / "cache.key")
+    assert webapp.settings.DEVICE_CACHE_FILE == str(tmp_path / "devices.cache")
+    assert webapp.settings.DEVICE_CACHE_KEY_FILE == str(tmp_path / "cache.key")
 
 
 def test_session_cache_key_does_not_leak_the_user_code(webapp):
-    key = webapp._session_cache_key({"user_code": "abcdef123456", "token_info": {}})
+    key = common.session_cache_key({"user_code": "abcdef123456", "token_info": {}})
 
     assert "abcdef123456" not in key
-    assert key != webapp._session_cache_key({"user_code": "other", "token_info": {}})
+    assert key != common.session_cache_key({"user_code": "other", "token_info": {}})
 
 
 # --------------------------------------------------------------------------- #
@@ -1246,15 +1254,15 @@ def test_session_cache_key_does_not_leak_the_user_code(webapp):
 # --------------------------------------------------------------------------- #
 def _serve_changing_devices(webapp, monkeypatch, rounds):
     """Return a different device list on each fetch, from `rounds`."""
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
     remaining = list(rounds)
 
     def fake_devices_from_session(session, session_file):
         return [SimpleNamespace(**d) for d in remaining.pop(0)]
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", fake_devices_from_session)
+    monkeypatch.setattr(core, "devices_from_session", fake_devices_from_session)
     monkeypatch.setattr(
-        webapp.core, "web_dict",
+        core, "web_dict",
         lambda d: {"name": d.name, "id": d.id, "local_key": d.local_key},
     )
 
@@ -1348,7 +1356,7 @@ def test_switching_accounts_does_not_report_every_device_as_added(webapp, monkey
     ])
     webapp.app.test_client().get("/api/devices")
 
-    webapp.core.save_session(
+    core.save_session(
         os.environ["SESSION_FILE"], {"user_code": "somebody-else", "token_info": {}}
     )
     response = _restart(webapp).app.test_client().get("/api/devices")
@@ -1364,7 +1372,7 @@ def test_an_unreachable_tuya_serves_the_snapshot_instead_of_a_502(webapp, monkey
 
     restarted = _restart(webapp)
     monkeypatch.setattr(
-        restarted.core, "devices_from_session",
+        core, "devices_from_session",
         lambda session, path: (_ for _ in ()).throw(RuntimeError("offline")),
     )
     response = restarted.app.test_client().get("/api/devices?refresh=1")
@@ -1378,15 +1386,15 @@ def test_an_unreachable_tuya_serves_the_snapshot_instead_of_a_502(webapp, monkey
 def test_an_expired_snapshot_is_still_served_when_tuya_is_unreachable(webapp, monkeypatch):
     """Past the TTL and offline: a stale list beats no list at all."""
     now = [1_000.0]
-    monkeypatch.setattr(webapp.time, "time", lambda: now[0])
+    monkeypatch.setattr(time, "time", lambda: now[0])
     _serve_devices(webapp, monkeypatch, [])
     first = webapp.app.test_client().get("/api/devices")
 
-    now[0] += webapp.DEVICE_CACHE_TTL_SECONDS + 1
+    now[0] += webapp.settings.DEVICE_CACHE_TTL_SECONDS + 1
     restarted = _restart(webapp)
-    monkeypatch.setattr(restarted.time, "time", lambda: now[0])
+    monkeypatch.setattr(time, "time", lambda: now[0])
     monkeypatch.setattr(
-        restarted.core, "devices_from_session",
+        core, "devices_from_session",
         lambda session, path: (_ for _ in ()).throw(RuntimeError("offline")),
     )
     response = restarted.app.test_client().get("/api/devices")  # no refresh flag
@@ -1398,9 +1406,9 @@ def test_an_expired_snapshot_is_still_served_when_tuya_is_unreachable(webapp, mo
 
 
 def test_a_fetch_failure_without_a_snapshot_still_fails(webapp, monkeypatch):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
     monkeypatch.setattr(
-        webapp.core, "devices_from_session",
+        core, "devices_from_session",
         lambda session, path: (_ for _ in ()).throw(RuntimeError("offline")),
     )
 
@@ -1416,13 +1424,13 @@ def test_a_served_snapshot_is_never_written_back_as_fresh(webapp, monkeypatch):
 
     restarted = _restart(webapp)
     monkeypatch.setattr(
-        restarted.core, "devices_from_session",
+        core, "devices_from_session",
         lambda session, path: (_ for _ in ()).throw(RuntimeError("offline")),
     )
     restarted.app.test_client().get("/api/devices?refresh=1")
 
-    stored = restarted.device_cache.load(
-        restarted.DEVICE_CACHE_FILE, restarted.DEVICE_CACHE_KEY_FILE
+    stored = device_cache.load(
+        restarted.settings.DEVICE_CACHE_FILE, restarted.settings.DEVICE_CACHE_KEY_FILE
     )
     assert "stale" not in stored["body"]
     assert "refresh_failed" not in stored["body"]
@@ -1449,10 +1457,10 @@ def _lan_logged_in(webapp, monkeypatch, devices=None, user_code=None):
     session = {"token_info": {}}
     if user_code:
         session["user_code"] = user_code
-    webapp.core.save_session(os.environ["SESSION_FILE"], session)
+    core.save_session(os.environ["SESSION_FILE"], session)
     listed = [dict(d) for d in (devices or LAN_DEVICES)]
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda s, p: listed)
-    monkeypatch.setattr(webapp.core, "web_dict", lambda d: dict(d))
+    monkeypatch.setattr(core, "devices_from_session", lambda s, p: listed)
+    monkeypatch.setattr(core, "web_dict", lambda d: dict(d))
     client = webapp.app.test_client()
     assert client.get("/api/devices").status_code == 200
     return client
@@ -1461,11 +1469,11 @@ def _lan_logged_in(webapp, monkeypatch, devices=None, user_code=None):
 def _values_ready(webapp, monkeypatch, devices=None):
     client = _lan_logged_in(webapp, monkeypatch, devices=devices)
     session = dict(PREFERENCE_SESSION)
-    webapp.core.save_session(webapp.SESSION_FILE, session)
+    core.save_session(webapp.settings.SESSION_FILE, session)
     assert client.get("/api/devices?refresh=1").status_code == 200
-    with webapp._lan_lock:
-        webapp._save_lan(webapp._session_cache_key(session), {
-            **webapp._empty_lan_body(), "results": {"plug": _ok("10.0.0.3")},
+    with webapp.state.lan_lock:
+        caches.save_lan(common.session_cache_key(session), {
+            **caches.empty_lan_body(), "results": {"plug": _ok("10.0.0.3")},
         })
     return client
 
@@ -1473,7 +1481,7 @@ def _values_ready(webapp, monkeypatch, devices=None):
 def test_support_report_requires_login_a_saved_list_and_a_known_device(webapp, monkeypatch):
     client = webapp.app.test_client()
     assert client.post("/api/support-report", json={"device_id": "plug"}).status_code == 401
-    webapp.core.save_session(webapp.SESSION_FILE, dict(PREFERENCE_SESSION))
+    core.save_session(webapp.settings.SESSION_FILE, dict(PREFERENCE_SESSION))
     assert client.post("/api/support-report", json={"device_id": "plug"}).status_code == 409
     client = _values_ready(webapp, monkeypatch)
     assert client.post("/api/support-report", json={"device_id": "unknown"}).status_code == 404
@@ -1485,8 +1493,8 @@ def test_support_report_requires_login_a_saved_list_and_a_known_device(webapp, m
 def test_support_report_uses_only_cached_state_and_never_writes_or_starts_network_activity(webapp, monkeypatch):
     client = _values_ready(webapp, monkeypatch)
     before = {path: Path(path).read_bytes() for path in
-              (webapp.SESSION_FILE, webapp.DEVICE_CACHE_FILE, webapp.LAN_CACHE_FILE)}
-    for module, attribute in ((webapp.core, "devices_from_session"), (webapp.lan_scan, "scan"), (webapp.device_values, "read")):
+              (webapp.settings.SESSION_FILE, webapp.settings.DEVICE_CACHE_FILE, webapp.settings.LAN_CACHE_FILE)}
+    for module, attribute in ((core, "devices_from_session"), (lan_scan, "scan"), (device_values, "read")):
         monkeypatch.setattr(module, attribute, lambda *a, **kw: pytest.fail("report started network activity"))
     response = client.post("/api/support-report", json={"device_id": "plug", "account_id": client.get("/api/lan").json["account_id"]})
     assert response.status_code == 200
@@ -1498,7 +1506,7 @@ def test_support_report_uses_only_cached_state_and_never_writes_or_starts_networ
     assert "account_id" not in report
     assert not any(value in json.dumps(report) for value in ("plug-key-0123456", "Kitchen Plug", "10.0.0.3", "secret"))
     assert all(Path(path).read_bytes() == data for path, data in before.items())
-    assert webapp._lan_job is None
+    assert webapp.state.lan_job is None
 
 
 def test_support_report_rejects_a_stale_accounts_request(webapp, monkeypatch):
@@ -1509,14 +1517,14 @@ def test_support_report_rejects_a_stale_accounts_request(webapp, monkeypatch):
 
 def test_support_report_discards_a_report_if_the_account_changes_during_generation(webapp, monkeypatch):
     client = _values_ready(webapp, monkeypatch)
-    build = webapp.support_report.build
+    build = support_report.build
 
     def switch(*args, **kwargs):
         result = build(*args, **kwargs)
-        webapp.core.save_session(webapp.SESSION_FILE, dict(PREFERENCE_SESSION, user_code="another-account"))
+        core.save_session(webapp.settings.SESSION_FILE, dict(PREFERENCE_SESSION, user_code="another-account"))
         return result
 
-    monkeypatch.setattr(webapp.support_report, "build", switch)
+    monkeypatch.setattr(support_report, "build", switch)
     response = client.post("/api/support-report", json={"device_id": "plug"})
     assert response.status_code == 409 and response.json == {"error": "account_changed"}
 
@@ -1527,7 +1535,7 @@ def test_support_report_never_returns_an_exception_message(webapp, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("private-key-and-token")
 
-    monkeypatch.setattr(webapp.support_report, "build", fail)
+    monkeypatch.setattr(support_report, "build", fail)
     response = client.post("/api/support-report", json={"device_id": "plug"})
     assert response.status_code == 502 and response.json == {"error": "report_unavailable"}
 
@@ -1544,15 +1552,15 @@ def test_values_read_requires_a_login_and_saved_connection_details(webapp, monke
 
 def test_values_read_uses_saved_details_without_fetching_cloud_or_writing_caches(webapp, monkeypatch):
     client = _values_ready(webapp, monkeypatch)
-    before = {path: Path(path).read_bytes() for path in (webapp.DEVICE_CACHE_FILE, webapp.LAN_CACHE_FILE)}
+    before = {path: Path(path).read_bytes() for path in (webapp.settings.DEVICE_CACHE_FILE, webapp.settings.LAN_CACHE_FILE)}
     calls = []
 
     def read(context):
         calls.append(context)
         return {"status": "ok", "dps": {"1": True, "19": 427}, "read_at": 1_752_000_000}
 
-    monkeypatch.setattr(webapp.device_values, "read", read)
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda *a: pytest.fail("read fetched cloud data"))
+    monkeypatch.setattr(device_values, "read", read)
+    monkeypatch.setattr(core, "devices_from_session", lambda *a: pytest.fail("read fetched cloud data"))
     response = client.post("/api/lan/read", json={"device_id": "plug"})
     assert response.status_code == 200
     assert response.json["dps"] == {"1": True, "19": 427}
@@ -1576,14 +1584,14 @@ def test_values_read_errors_do_not_leak_secrets_and_release_the_lock(webapp, mon
 
     def read(context):
         if error == "unavailable":
-            raise webapp.lan_scan.ScannerUnavailable("private")
+            raise lan_scan.ScannerUnavailable("private")
         raise error
 
-    monkeypatch.setattr(webapp.device_values, "read", read)
+    monkeypatch.setattr(device_values, "read", read)
     response = client.post("/api/lan/read", json={"device_id": "plug"})
     assert response.status_code in (502, 503)
     assert "private" not in response.text
-    assert not webapp._lan_read_lock.locked()
+    assert not webapp.state.lan_read_lock.locked()
 
 
 @pytest.mark.parametrize("change", ["key", "node", "removed", "logout", "account"])
@@ -1597,7 +1605,7 @@ def test_values_read_discards_a_reply_after_details_or_account_change(webapp, mo
         if change in ("logout", "account"):
             assert client.post("/api/logout").status_code == 200
             if change == "account":
-                webapp.core.save_session(webapp.SESSION_FILE, {"user_code": "new-account", "token_info": {}})
+                core.save_session(webapp.settings.SESSION_FILE, {"user_code": "new-account", "token_info": {}})
         else:
             devices = [dict(d) for d in initial]
             if change == "key":
@@ -1606,16 +1614,16 @@ def test_values_read_discards_a_reply_after_details_or_account_change(webapp, mo
                 devices[2]["node_id"] = "node-b"
             else:
                 devices.pop(0)
-            monkeypatch.setattr(webapp.core, "devices_from_session", lambda *a: devices)
+            monkeypatch.setattr(core, "devices_from_session", lambda *a: devices)
             assert client.get("/api/devices?refresh=1").status_code == 200
         return {"status": "ok", "dps": {"1": "should not escape"}, "read_at": time.time()}
 
-    monkeypatch.setattr(webapp.device_values, "read", read)
+    monkeypatch.setattr(device_values, "read", read)
     response = client.post("/api/lan/read", json={"device_id": device_id})
     assert response.status_code == 409
     assert response.json["error"] == ("account_changed" if change in ("logout", "account") else "device_changed")
     assert "dps" not in response.json
-    assert not webapp._lan_read_lock.locked()
+    assert not webapp.state.lan_read_lock.locked()
 
 
 def test_values_read_and_scans_are_serialized(webapp, monkeypatch):
@@ -1628,7 +1636,7 @@ def test_values_read_and_scans_are_serialized(webapp, monkeypatch):
         assert release.wait(5)
         return {"status": "ok", "dps": {"1": True}, "read_at": time.time()}
 
-    monkeypatch.setattr(webapp.device_values, "read", read)
+    monkeypatch.setattr(device_values, "read", read)
     thread = threading.Thread(target=lambda: replies.append(client.post("/api/lan/read", json={"device_id": "plug"})))
     thread.start()
     try:
@@ -1639,13 +1647,13 @@ def test_values_read_and_scans_are_serialized(webapp, monkeypatch):
         release.set()
         thread.join(5)
     assert replies[0].status_code == 200
-    assert not webapp._lan_read_lock.locked()
+    assert not webapp.state.lan_read_lock.locked()
 
 
 def test_values_read_waits_for_an_existing_scan(webapp, monkeypatch):
     client = _values_ready(webapp, monkeypatch)
     gate = threading.Event()
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(gate=gate))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(gate=gate))
     response = client.post("/api/lan/scan", json={"targets": "10.0.0.3"})
     assert response.status_code == 202
     try:
@@ -1708,7 +1716,7 @@ def test_lan_endpoints_require_a_login(webapp):
 
 
 def test_a_scan_needs_a_loaded_device_list(webapp):
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"token_info": {}})
 
     response = webapp.app.test_client().post("/api/lan/scan", json={"targets": "10.0.0.1"})
 
@@ -1731,7 +1739,7 @@ def test_a_scan_runs_in_the_background_and_stores_its_results(webapp, monkeypatc
     fake = FakeScan({"plug": _ok("10.0.0.1", "3.4"),
                      "sensor": {"status": "via_gateway", "ip": "10.0.0.1", "version": "3.4",
                                 "device22": False, "checked_at": 1.0, "gateway_id": "plug"}})
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch)
 
     job = _scan(client, "10.0.0.0/30")
@@ -1759,7 +1767,7 @@ def test_the_lan_subnet_setting_prefills_the_first_scan(webapp, monkeypatch, tmp
 
 def test_only_one_scan_runs_at_a_time(webapp, monkeypatch):
     gate = threading.Event()
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({}, gate=gate))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({}, gate=gate))
     client = _lan_logged_in(webapp, monkeypatch)
 
     first = client.post("/api/lan/scan", json={"targets": "10.0.0.1"})
@@ -1775,7 +1783,7 @@ def test_only_one_scan_runs_at_a_time(webapp, monkeypatch):
 def test_a_scan_can_be_cancelled(webapp, monkeypatch):
     gate = threading.Event()
     fake = FakeScan({"plug": _ok("10.0.0.1")}, gate=gate)
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch)
     client.post("/api/lan/scan", json={"targets": "10.0.0.1"})
 
@@ -1789,7 +1797,7 @@ def test_a_scan_can_be_cancelled(webapp, monkeypatch):
 
 def test_remembered_addresses_are_passed_to_the_next_scan(webapp, monkeypatch):
     fake = FakeScan({"plug": _ok("10.0.0.1", "3.5", True)}, {})
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
 
@@ -1800,7 +1808,7 @@ def test_remembered_addresses_are_passed_to_the_next_scan(webapp, monkeypatch):
 
 def test_checking_one_device_uses_the_given_ip(webapp, monkeypatch):
     fake = FakeScan({"lamp": _ok("10.0.0.9", "3.3")})
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch)
 
     job = _scan(client, device_id="lamp", ip="10.0.0.9")
@@ -1817,7 +1825,7 @@ def test_checking_one_device_uses_the_given_ip(webapp, monkeypatch):
 
 def test_checking_one_device_falls_back_to_its_remembered_ip(webapp, monkeypatch):
     fake = FakeScan({"lamp": _ok("10.0.0.9", "3.4")}, {"lamp": _ok("10.0.0.9", "3.4")})
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
 
@@ -1834,7 +1842,7 @@ def test_checking_one_device_falls_back_to_its_remembered_ip(webapp, monkeypatch
     ({"device_id": "lamp", "ip": "10.0.0.0/30"}, 400, "bad_targets"),
 ])
 def test_checking_one_device_validates_its_input(webapp, monkeypatch, body, status, error):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan())
+    monkeypatch.setattr(lan_scan, "scan", FakeScan())
     client = _lan_logged_in(webapp, monkeypatch)
 
     response = client.post("/api/lan/scan", json=body)
@@ -1844,7 +1852,7 @@ def test_checking_one_device_validates_its_input(webapp, monkeypatch, body, stat
 
 
 def test_a_scan_reports_version_and_ip_changes(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         {"plug": _ok("10.0.0.1", "3.3"), "lamp": _ok("10.0.0.2", "3.3")},
         {"plug": _ok("10.0.0.1", "3.4"), "lamp": _ok("10.0.0.7", "3.3")},
         {"plug": _ok("10.0.0.1", "3.4"), "lamp": _ok("10.0.0.7", "3.3")},
@@ -1863,7 +1871,7 @@ def test_a_scan_reports_version_and_ip_changes(webapp, monkeypatch):
 
 
 def test_a_single_check_adds_to_the_changes_instead_of_replacing_them(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         {"plug": _ok("10.0.0.1", "3.3"), "lamp": _ok("10.0.0.2", "3.3")},
         {"plug": _ok("10.0.0.1", "3.4"), "lamp": _ok("10.0.0.2", "3.3")},
         {"lamp": {"status": "key_mismatch", "ip": "10.0.0.2", "version": "3.3",
@@ -1882,14 +1890,14 @@ def test_a_single_check_adds_to_the_changes_instead_of_replacing_them(webapp, mo
 
 def test_a_result_is_dropped_when_a_refresh_changes_its_key_mid_scan(webapp, monkeypatch):
     gate = threading.Event()
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         {"plug": _ok("10.0.0.1"), "lamp": _ok("10.0.0.2")}, gate=gate))
     client = _lan_logged_in(webapp, monkeypatch)
     client.post("/api/lan/scan", json={"targets": "10.0.0.0/30"})
 
     rotated = [dict(d, local_key="ROTATED-KEY-0000") if d["id"] == "lamp" else dict(d)
                for d in LAN_DEVICES]
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda s, p: rotated)
+    monkeypatch.setattr(core, "devices_from_session", lambda s, p: rotated)
     client.get("/api/devices?refresh=1")
     gate.set()
     _wait_for_job(client)
@@ -1898,7 +1906,7 @@ def test_a_result_is_dropped_when_a_refresh_changes_its_key_mid_scan(webapp, mon
 
 
 def test_a_saved_connection_needs_rechecking_after_key_rotation_across_refreshes(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         {"lamp": _ok("10.0.0.2")}, {"lamp": _ok("10.0.0.2")}))
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
@@ -1906,7 +1914,7 @@ def test_a_saved_connection_needs_rechecking_after_key_rotation_across_refreshes
 
     rotated = [dict(d, local_key="ROTATED-KEY-0000") if d["id"] == "lamp" else dict(d)
                for d in LAN_DEVICES]
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda s, p: rotated)
+    monkeypatch.setattr(core, "devices_from_session", lambda s, p: rotated)
     for _ in range(2):
         assert client.get("/api/devices?refresh=1").status_code == 200
         result = client.get("/api/lan").json["results"]["lamp"]
@@ -1919,10 +1927,10 @@ def test_a_saved_connection_needs_rechecking_after_key_rotation_across_refreshes
 
 def test_legacy_lan_cache_has_no_current_key_proof(webapp, monkeypatch):
     client = _lan_logged_in(webapp, monkeypatch)
-    session = webapp.core.load_session(webapp.SESSION_FILE)
-    with webapp._lan_lock:
-        webapp._save_lan(webapp._session_cache_key(session),
-                         dict(webapp._empty_lan_body(), results={"plug": _ok("10.0.0.1")}))
+    session = core.load_session(webapp.settings.SESSION_FILE)
+    with webapp.state.lan_lock:
+        caches.save_lan(common.session_cache_key(session),
+                         dict(caches.empty_lan_body(), results={"plug": _ok("10.0.0.1")}))
 
     result = client.get("/api/lan").json["results"]["plug"]
     assert result["key_current"] is False
@@ -1930,7 +1938,7 @@ def test_legacy_lan_cache_has_no_current_key_proof(webapp, monkeypatch):
 
 
 def test_a_child_connection_proof_depends_on_its_gateways_key(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({
         "plug": _ok("10.0.0.1", "3.4"),
         "sensor": dict(_ok("10.0.0.1", "3.4"), status="via_gateway", gateway_id="plug"),
     }))
@@ -1941,7 +1949,7 @@ def test_a_child_connection_proof_depends_on_its_gateways_key(webapp, monkeypatc
 
     rotated = [dict(d, local_key="ROTATED-KEY-0000") if d["id"] == "plug" else dict(d)
                for d in LAN_DEVICES]
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda s, p: rotated)
+    monkeypatch.setattr(core, "devices_from_session", lambda s, p: rotated)
     client.get("/api/devices?refresh=1")
     results = client.get("/api/lan").json["results"]
     assert not results["plug"]["key_current"] and not results["sensor"]["key_current"]
@@ -1949,7 +1957,7 @@ def test_a_child_connection_proof_depends_on_its_gateways_key(webapp, monkeypatc
 
 def test_a_child_inherits_no_proof_when_its_gateway_key_rotates_mid_scan(webapp, monkeypatch):
     gate = threading.Event()
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({
         "plug": _ok("10.0.0.1", "3.4"),
         "sensor": dict(_ok("10.0.0.1", "3.4"), status="via_gateway", gateway_id="plug"),
     }, gate=gate))
@@ -1958,7 +1966,7 @@ def test_a_child_inherits_no_proof_when_its_gateway_key_rotates_mid_scan(webapp,
 
     rotated = [dict(d, local_key="ROTATED-KEY-0000") if d["id"] == "plug" else dict(d)
                for d in LAN_DEVICES]
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda s, p: rotated)
+    monkeypatch.setattr(core, "devices_from_session", lambda s, p: rotated)
     client.get("/api/devices?refresh=1")
     gate.set()
     _wait_for_job(client)
@@ -1970,7 +1978,7 @@ def test_a_child_inherits_no_proof_when_its_gateway_key_rotates_mid_scan(webapp,
 
 @pytest.mark.parametrize("changed", [{"gateway_id": "elsewhere"}, {"node_id": "different-node"}])
 def test_a_child_connection_proof_needs_its_original_relationship(webapp, monkeypatch, changed):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({
         "plug": _ok("10.0.0.1", "3.4"),
         "sensor": dict(_ok("10.0.0.1", "3.4"), status="via_gateway", gateway_id="plug"),
     }))
@@ -1978,7 +1986,7 @@ def test_a_child_connection_proof_needs_its_original_relationship(webapp, monkey
     _scan(client)
 
     reassigned = [dict(d, **changed) if d["id"] == "sensor" else dict(d) for d in LAN_DEVICES]
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda s, p: reassigned)
+    monkeypatch.setattr(core, "devices_from_session", lambda s, p: reassigned)
     client.get("/api/devices?refresh=1")
     results = client.get("/api/lan").json["results"]
     assert results["sensor"]["key_current"] is False
@@ -1996,7 +2004,7 @@ GATEWAY_DEVICES = LAN_DEVICES + [
 
 def test_a_keyless_gateway_can_be_checked_with_its_sub_devices_keys(webapp, monkeypatch):
     fake = FakeScan({"gw": dict(_ok("10.0.0.8", "3.4"), key_from="valve")})
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch, devices=GATEWAY_DEVICES)
 
     job = _scan(client, device_id="gw", ip="10.0.0.8")
@@ -2006,7 +2014,7 @@ def test_a_keyless_gateway_can_be_checked_with_its_sub_devices_keys(webapp, monk
 
 
 def test_a_borrowed_gateway_and_child_proof_follow_the_source_key(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({
         "gw": dict(_ok("10.0.0.8", "3.4"), key_from="valve"),
         "valve": dict(_ok("10.0.0.8", "3.4"), status="via_gateway", gateway_id="gw"),
     }))
@@ -2019,14 +2027,14 @@ def test_a_borrowed_gateway_and_child_proof_follow_the_source_key(webapp, monkey
 
     rotated = [dict(d, local_key="ROTATED-KEY-0000") if d["id"] == "valve" else dict(d)
                for d in devices]
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda s, p: rotated)
+    monkeypatch.setattr(core, "devices_from_session", lambda s, p: rotated)
     client.get("/api/devices?refresh=1")
     results = client.get("/api/lan").json["results"]
     assert not results["gw"]["key_current"] and not results["valve"]["key_current"]
 
 
 def test_a_keyless_gateway_with_no_sub_device_keys_cant_be_checked(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan())
+    monkeypatch.setattr(lan_scan, "scan", FakeScan())
     client = _lan_logged_in(webapp, monkeypatch, devices=GATEWAY_DEVICES[:-1])
 
     response = client.post("/api/lan/scan", json={"device_id": "gw", "ip": "10.0.0.8"})
@@ -2037,7 +2045,7 @@ def test_a_keyless_gateway_with_no_sub_device_keys_cant_be_checked(webapp, monke
 def test_the_sub_device_key_a_gateway_answered_to_is_remembered(webapp, monkeypatch):
     fake = FakeScan({"gw": dict(_ok("10.0.0.8", "3.4"), key_from="valve"),
                      "plug": _ok("10.0.0.1")}, {})
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch, devices=GATEWAY_DEVICES)
     _scan(client)
 
@@ -2051,7 +2059,7 @@ def test_the_sub_device_key_a_gateway_answered_to_is_remembered(webapp, monkeypa
 
 def test_a_gateways_key_link_is_remembered_even_without_an_ip(webapp, monkeypatch):
     fake = FakeScan({"gw": dict(_ok(None), status="not_found", key_from="valve")}, {})
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch, devices=GATEWAY_DEVICES)
     _scan(client)
 
@@ -2068,7 +2076,7 @@ TWO_GATEWAY_DEVICES = GATEWAY_DEVICES + [
 
 def test_a_check_that_names_a_gateway_takes_its_key_from_the_one_that_had_it(webapp, monkeypatch):
     via = lambda ip, gateway_id: dict(_ok(ip, "3.4"), status="via_gateway", gateway_id=gateway_id)
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         # A check typed with the wrong IP took the Mesh Gateway for "gw"...
         {"gw": dict(_ok("10.0.0.9", "3.4"), key_from="timer"), "timer": via("10.0.0.9", "gw")},
         # ...and the scan after it gave the Mesh Gateway the valve's key.
@@ -2104,7 +2112,7 @@ def test_a_check_that_names_a_gateway_also_checks_the_one_left(webapp, monkeypat
         {"gw": dict(_ok("10.0.0.8", "3.4"), key_from="valve"), "valve": _via("10.0.0.8", "gw")},
         {"gw-2": dict(_ok("10.0.0.9", "3.4"), key_from="timer"), "timer": _via("10.0.0.9", "gw-2")},
     )
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch, devices=TWO_GATEWAY_DEVICES)
     _scan(client)
 
@@ -2121,7 +2129,7 @@ def test_a_check_that_names_a_gateway_also_checks_the_one_left(webapp, monkeypat
 
 
 def test_a_failed_check_of_the_gateway_left_is_reported_but_not_saved(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         {"valve": _via("10.0.0.8"), "timer": _via("10.0.0.9")},
         {"gw": dict(_ok("10.0.0.8", "3.4"), key_from="valve"), "valve": _via("10.0.0.8", "gw")},
         {"gw-2": dict(_ok("10.0.0.9", "3.4"), status="busy", key_from="timer")},
@@ -2140,7 +2148,7 @@ def test_no_gateway_is_checked_unasked_while_more_than_one_could_have_the_key(we
         {"valve": _via("10.0.0.8"), "timer": _via("10.0.0.9")},
         {"gw": dict(_ok("10.0.0.8", "3.4"), key_from="valve"), "valve": _via("10.0.0.8", "gw")},
     )
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     devices = TWO_GATEWAY_DEVICES + [
         {"id": "gw-3", "name": "Third Gateway", "category": "wg2", "sub": True}]
     client = _lan_logged_in(webapp, monkeypatch, devices=devices)
@@ -2154,7 +2162,7 @@ def test_no_gateway_is_checked_unasked_while_more_than_one_could_have_the_key(we
 def test_a_scan_drops_what_3_0_stored_for_gateways_marked_sub(webapp, monkeypatch):
     # 3.0 took both gateways for sub-devices whose gateway it didn't find.
     missed = dict(_via(None), version=None)
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         {"gw": missed, "gw-2": missed, "valve": missed, "timer": missed, "sensor": missed},
         {"valve": _via("10.0.0.8"), "timer": _via("10.0.0.9")},   # two unnamed gateways
     ))
@@ -2170,14 +2178,14 @@ def test_a_scan_drops_what_3_0_stored_for_gateways_marked_sub(webapp, monkeypatc
 
 def test_a_gateway_result_is_dropped_when_its_sub_devices_key_changes_mid_scan(webapp, monkeypatch):
     gate = threading.Event()
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         {"gw": dict(_ok("10.0.0.8", "3.4"), key_from="valve"), "plug": _ok("10.0.0.1")}, gate=gate))
     client = _lan_logged_in(webapp, monkeypatch, devices=GATEWAY_DEVICES)
     client.post("/api/lan/scan", json={"targets": "10.0.0.0/28"})
 
     rotated = [dict(d, local_key="ROTATED-KEY-0000") if d["id"] == "valve" else dict(d)
                for d in GATEWAY_DEVICES]
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda s, p: rotated)
+    monkeypatch.setattr(core, "devices_from_session", lambda s, p: rotated)
     client.get("/api/devices?refresh=1")
     gate.set()
     _wait_for_job(client)
@@ -2186,11 +2194,11 @@ def test_a_gateway_result_is_dropped_when_its_sub_devices_key_changes_mid_scan(w
 
 
 def test_lan_results_survive_a_restart_and_are_encrypted(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1", "3.4")}))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1", "3.4")}))
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
 
-    blob = Path(webapp.LAN_CACHE_FILE).read_bytes()
+    blob = Path(webapp.settings.LAN_CACHE_FILE).read_bytes()
     restarted = _restart(webapp)
 
     assert b"10.0.0.1" not in blob and b"plug" not in blob
@@ -2199,63 +2207,63 @@ def test_lan_results_survive_a_restart_and_are_encrypted(webapp, monkeypatch):
 
 
 def test_lan_results_are_ignored_after_switching_accounts(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
 
-    webapp.core.save_session(os.environ["SESSION_FILE"], {"user_code": "someone-else", "token_info": {}})
+    core.save_session(os.environ["SESSION_FILE"], {"user_code": "someone-else", "token_info": {}})
     response = _restart(webapp).app.test_client().get("/api/lan")
 
     assert response.json["results"] == {}
 
 
 def test_logout_removes_the_lan_results(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
-    assert os.path.exists(webapp.LAN_CACHE_FILE)
+    assert os.path.exists(webapp.settings.LAN_CACHE_FILE)
 
     client.post("/api/logout")
 
-    assert not os.path.exists(webapp.LAN_CACHE_FILE)
+    assert not os.path.exists(webapp.settings.LAN_CACHE_FILE)
     client = _lan_logged_in(webapp, monkeypatch)
     assert client.get("/api/lan").json["results"] == {}
 
 
 def test_logging_in_again_clears_the_lan_results(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
     monkeypatch.setattr(
-        webapp.core, "poll_login", lambda token, user_code: {"token_info": {}})
-    with webapp._lock:
-        webapp._pending["t"] = {"user_code": "u", "created_at": time.time()}
+        core, "poll_login", lambda token, user_code: {"token_info": {}})
+    with webapp.state.pending_lock:
+        webapp.state.pending["t"] = {"user_code": "u", "created_at": time.time()}
 
     assert client.post("/api/login/poll", json={"token": "t"}).json == {"status": "confirmed"}
 
-    assert not os.path.exists(webapp.LAN_CACHE_FILE)
+    assert not os.path.exists(webapp.settings.LAN_CACHE_FILE)
     assert client.get("/api/lan").json["results"] == {}
 
 
 def test_an_invalid_session_with_no_saved_list_clears_the_lan_results(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
-    with webapp._devices_cache_lock:
-        webapp._devices_cache = None
-    os.remove(webapp.DEVICE_CACHE_FILE)
-    monkeypatch.setattr(webapp.core, "devices_from_session",
+    with webapp.state.devices_cache_lock:
+        webapp.state.devices_cache = None
+    os.remove(webapp.settings.DEVICE_CACHE_FILE)
+    monkeypatch.setattr(core, "devices_from_session",
                         lambda s, p: (_ for _ in ()).throw(KeyError("t")))
 
     assert client.get("/api/devices").status_code == 401
 
-    assert not os.path.exists(webapp.LAN_CACHE_FILE)
+    assert not os.path.exists(webapp.settings.LAN_CACHE_FILE)
 
 
 def test_a_scan_that_finishes_after_logout_saves_nothing(webapp, monkeypatch):
     gate = threading.Event()
     fake = FakeScan({"plug": _ok("10.0.0.1")}, gate=gate)
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch)
     client.post("/api/lan/scan", json={"targets": "10.0.0.1"})
 
@@ -2269,7 +2277,7 @@ def test_a_scan_that_finishes_after_logout_saves_nothing(webapp, monkeypatch):
     assert fake.calls[0]["cancel"].is_set()
     assert client.get("/api/lan").json["results"] == {}
     assert client.get("/api/lan/scan").json["job"] is None
-    assert not os.path.exists(webapp.LAN_CACHE_FILE)
+    assert not os.path.exists(webapp.settings.LAN_CACHE_FILE)
 
 
 def test_device_cache_off_keeps_lan_results_in_memory_only(tmp_path, monkeypatch):
@@ -2280,16 +2288,16 @@ def test_device_cache_off_keeps_lan_results_in_memory_only(tmp_path, monkeypatch
 
     app = importlib.reload(app)
     app.app.config.update(TESTING=True)
-    monkeypatch.setattr(app.lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
     client = _lan_logged_in(app, monkeypatch)
     _scan(client)
 
     assert client.get("/api/lan").json["results"]["plug"]["status"] == "ok"
-    assert not os.path.exists(app.LAN_CACHE_FILE)
+    assert not os.path.exists(app.settings.LAN_CACHE_FILE)
 
 
 def test_no_key_appears_in_the_lan_responses(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}))
     client = _lan_logged_in(webapp, monkeypatch)
     started = client.post("/api/lan/scan", json={"targets": "10.0.0.1"}).json
     _wait_for_job(client)
@@ -2297,7 +2305,7 @@ def test_no_key_appears_in_the_lan_responses(webapp, monkeypatch):
     text = json.dumps([started, client.get("/api/lan").json, client.get("/api/lan/scan").json])
     for device in LAN_DEVICES:
         assert device["local_key"] not in text
-        assert webapp._key_digest(device["local_key"]) not in text
+        assert webapp.lan._key_digest(device["local_key"]) not in text
 
 
 def test_the_app_starts_and_lists_devices_without_tinytuya(webapp, monkeypatch):
@@ -2315,14 +2323,14 @@ def test_the_app_starts_and_lists_devices_without_tinytuya(webapp, monkeypatch):
 
 
 def test_a_scanner_failure_mid_scan_keeps_the_stored_results(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1", "3.4")}))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1", "3.4")}))
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
 
     def broken(*args, **kwargs):
-        raise webapp.lan_scan.ScannerUnavailable("tinytuya failed on every probe")
+        raise lan_scan.ScannerUnavailable("tinytuya failed on every probe")
 
-    monkeypatch.setattr(webapp.lan_scan, "scan", broken)
+    monkeypatch.setattr(lan_scan, "scan", broken)
     client.post("/api/lan/scan", json={"targets": "10.0.0.1"})
     job = _wait_for_job(client)
 
@@ -2335,7 +2343,7 @@ def test_an_unexpected_scan_error_is_contained_in_the_job(webapp, monkeypatch):
     def crash(*args, **kwargs):
         raise RuntimeError("anything at all")
 
-    monkeypatch.setattr(webapp.lan_scan, "scan", crash)
+    monkeypatch.setattr(lan_scan, "scan", crash)
     client = _lan_logged_in(webapp, monkeypatch)
     client.post("/api/lan/scan", json={"targets": "10.0.0.1"})
 
@@ -2346,7 +2354,7 @@ def test_an_unexpected_scan_error_is_contained_in_the_job(webapp, monkeypatch):
 
 def test_a_device_without_a_local_key_cant_be_checked(webapp, monkeypatch):
     fake = FakeScan()
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     client = _lan_logged_in(webapp, monkeypatch,
                             devices=LAN_DEVICES + [{"id": "ble", "name": "Bluetooth Lock"}])
 
@@ -2362,7 +2370,7 @@ def _unreachable(ip, checked_at=2.0):
 
 
 def test_a_failed_check_at_a_new_ip_keeps_the_saved_result(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         {"lamp": _ok("10.0.0.2")}, {"lamp": _unreachable("10.0.0.99")}))
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
@@ -2375,7 +2383,7 @@ def test_a_failed_check_at_a_new_ip_keeps_the_saved_result(webapp, monkeypatch):
 
 
 def test_a_failed_check_at_the_known_ip_is_saved(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         {"lamp": _ok("10.0.0.2")}, {"lamp": dict(_ok("10.0.0.2"), status="busy")}))
     client = _lan_logged_in(webapp, monkeypatch)
     _scan(client)
@@ -2386,7 +2394,7 @@ def test_a_failed_check_at_the_known_ip_is_saved(webapp, monkeypatch):
 
 
 def test_a_passing_check_clears_its_key_failed_entry(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan(
+    monkeypatch.setattr(lan_scan, "scan", FakeScan(
         {"plug": _ok("10.0.0.1"), "lamp": _ok("10.0.0.2")},
         {"plug": _ok("10.0.0.1", "3.4"), "lamp": dict(_ok("10.0.0.2"), status="key_mismatch")},
         {"lamp": _ok("10.0.0.2")},
@@ -2407,7 +2415,7 @@ def test_a_passing_check_clears_its_key_failed_entry(webapp, monkeypatch):
 
 @pytest.mark.parametrize("path", ["/api/lan/scan", "/api/login/start", "/api/login/poll"])
 def test_a_json_body_that_isnt_an_object_is_refused_not_a_crash(webapp, monkeypatch, path):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan())
+    monkeypatch.setattr(lan_scan, "scan", FakeScan())
     client = _lan_logged_in(webapp, monkeypatch)
 
     response = client.post(path, json=["10.0.0.1"])
@@ -2416,13 +2424,13 @@ def test_a_json_body_that_isnt_an_object_is_refused_not_a_crash(webapp, monkeypa
 
 
 def test_a_failure_while_saving_doesnt_leave_the_job_running(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}, {}))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({"plug": _ok("10.0.0.1")}, {}))
     client = _lan_logged_in(webapp, monkeypatch)
 
     def broken(*args):
         raise OSError("disk full")
 
-    monkeypatch.setattr(webapp, "_merge_lan", broken)
+    monkeypatch.setattr(webapp.lan, "_merge_lan", broken)
     job = _scan(client)
 
     assert job["state"] == "failed" and job["error"] == "scan_failed"
@@ -2431,7 +2439,7 @@ def test_a_failure_while_saving_doesnt_leave_the_job_running(webapp, monkeypatch
 
 
 def test_a_scan_that_gets_no_thread_isnt_left_running(webapp, monkeypatch):
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({}))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({}))
     client = _lan_logged_in(webapp, monkeypatch)
 
     class NoThread:
@@ -2442,7 +2450,7 @@ def test_a_scan_that_gets_no_thread_isnt_left_running(webapp, monkeypatch):
             raise RuntimeError("can't start new thread")
 
     with monkeypatch.context() as m:
-        m.setattr(webapp.threading, "Thread", NoThread)
+        m.setattr(threading, "Thread", NoThread)
         response = client.post("/api/lan/scan", json={"targets": "10.0.0.1"})
 
     assert response.status_code == 503 and response.json == {"error": "scan_failed"}
@@ -2453,7 +2461,7 @@ def test_a_scan_that_gets_no_thread_isnt_left_running(webapp, monkeypatch):
 
 def test_the_job_says_when_a_cancel_is_under_way(webapp, monkeypatch):
     gate = threading.Event()
-    monkeypatch.setattr(webapp.lan_scan, "scan", FakeScan({}, gate=gate))
+    monkeypatch.setattr(lan_scan, "scan", FakeScan({}, gate=gate))
     client = _lan_logged_in(webapp, monkeypatch)
     client.post("/api/lan/scan", json={"targets": "10.0.0.1"})
     assert client.get("/api/lan/scan").json["job"]["cancelling"] is False
@@ -2473,11 +2481,11 @@ PREFERENCE_SESSION = {"client_id": "client-id", "user_code": "account-a",
 
 def _exclusion_logged_in(webapp, monkeypatch, session=None, load_devices=True):
     session = dict(PREFERENCE_SESSION if session is None else session)
-    webapp.core.save_session(webapp.SESSION_FILE, session)
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda s, p: [
+    core.save_session(webapp.settings.SESSION_FILE, session)
+    monkeypatch.setattr(core, "devices_from_session", lambda s, p: [
         {"id": "plug", "name": "Plug", "local_key": "plug-key"},
         {"id": "lamp", "name": "Lamp", "local_key": "lamp-key"}])
-    monkeypatch.setattr(webapp.core, "web_dict", lambda d: dict(d))
+    monkeypatch.setattr(core, "web_dict", lambda d: dict(d))
     client = webapp.app.test_client()
     if load_devices:
         assert client.get("/api/devices").status_code == 200
@@ -2497,22 +2505,22 @@ def test_exclusions_require_a_saved_session(webapp):
 
 
 def test_exclusions_need_a_complete_account_identity(webapp):
-    webapp.core.save_session(webapp.SESSION_FILE, {"token_info": {}})
+    core.save_session(webapp.settings.SESSION_FILE, {"token_info": {}})
     client = webapp.app.test_client()
     assert client.get("/api/device-exclusions").status_code == 409
     response = client.patch("/api/device-exclusions", json={"exclude": ["plug"]})
     assert response.status_code == 409 and response.json["error"] == "account_identity_unavailable"
-    assert not Path(webapp.DEVICE_PREFERENCES_FILE).exists()
+    assert not Path(webapp.settings.DEVICE_PREFERENCES_FILE).exists()
 
 
 def test_preferences_read_without_a_snapshot_or_cloud_call(webapp, monkeypatch):
     client = _exclusion_logged_in(webapp, monkeypatch, load_devices=False)
-    monkeypatch.setattr(webapp.core, "devices_from_session", _cloud_unavailable)
+    monkeypatch.setattr(core, "devices_from_session", _cloud_unavailable)
     response = client.get("/api/device-exclusions")
     assert response.status_code == 200
     assert response.json == {"excluded_ids": [], "revision": 0,
-        "account_id": webapp.device_preferences.account_id(PREFERENCE_SESSION)}
-    assert not Path(webapp.DEVICE_PREFERENCES_FILE).exists()
+        "account_id": device_preferences.account_id(PREFERENCE_SESSION)}
+    assert not Path(webapp.settings.DEVICE_PREFERENCES_FILE).exists()
 
 
 def test_exclusion_deltas_are_idempotent_and_never_filter_server_devices(webapp, monkeypatch):
@@ -2526,7 +2534,7 @@ def test_exclusion_deltas_are_idempotent_and_never_filter_server_devices(webapp,
     assert second.json == {"excluded_ids": ["lamp"], "revision": 2, "account_id": digest}
     assert client.patch("/api/device-exclusions", json={}).json == second.json
     assert [d["id"] for d in client.get("/api/devices").json["devices"]] == ["plug", "lamp"]
-    assert [d["id"] for d in webapp._session_devices(PREFERENCE_SESSION)] == ["plug", "lamp"]
+    assert [d["id"] for d in caches.session_devices(PREFERENCE_SESSION)] == ["plug", "lamp"]
 
 
 @pytest.mark.parametrize("payload", [None, [], "plug", {"exclude": "plug"}, {"restore": None},
@@ -2568,8 +2576,8 @@ def test_exclude_requires_an_account_snapshot_and_rejects_unknown_ids(webapp, mo
 def test_restore_allows_ids_missing_from_snapshot_and_needs_no_snapshot(webapp, monkeypatch):
     client = _exclusion_logged_in(webapp, monkeypatch)
     client.patch("/api/device-exclusions", json={"exclude": ["plug", "lamp"]})
-    webapp._clear_devices_cache()
-    monkeypatch.setattr(webapp.core, "devices_from_session", _cloud_unavailable)
+    caches.clear_devices_cache()
+    monkeypatch.setattr(core, "devices_from_session", _cloud_unavailable)
     response = client.patch("/api/device-exclusions", json={"restore": ["plug", "lamp", "absent"]})
     assert response.status_code == 200 and response.json["excluded_ids"] == []
     assert response.json["revision"] == 2
@@ -2581,27 +2589,27 @@ def test_preferences_and_account_context_are_current_for_cached_and_stale_device
     saved = client.patch("/api/device-exclusions", json={"exclude": ["plug"]}).json
     assert before["account_id"] == saved["account_id"]
     assert client.get("/api/devices").json == before
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda *args: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(core, "devices_from_session", lambda *args: (_ for _ in ()).throw(RuntimeError("offline")))
     stale = client.get("/api/devices?refresh=1")
     assert stale.json["stale"] is True and stale.json["account_id"] == saved["account_id"]
     assert client.get("/api/device-exclusions").json == saved
-    assert "account_id" not in webapp._devices_cache["body"]
+    assert "account_id" not in webapp.state.devices_cache["body"]
     assert "changes" not in client.get("/api/devices").json
-    assert "excluded_ids" not in webapp._devices_cache["body"]
+    assert "excluded_ids" not in webapp.state.devices_cache["body"]
 
 
 def test_preferences_survive_restart_cache_off_and_qr_renewal(webapp, monkeypatch):
     client = _exclusion_logged_in(webapp, monkeypatch)
     saved = client.patch("/api/device-exclusions", json={"exclude": ["plug"]}).json
     client.post("/api/logout")
-    assert Path(webapp.DEVICE_PREFERENCES_FILE).exists()
+    assert Path(webapp.settings.DEVICE_PREFERENCES_FILE).exists()
     monkeypatch.setenv("DEVICE_CACHE", "off")
     restarted = _restart(webapp)
     renewed = dict(PREFERENCE_SESSION, terminal_id="new-terminal", token_info={"access_token": "new-token"})
     client = _exclusion_logged_in(restarted, monkeypatch, renewed)
     assert client.get("/api/device-exclusions").json == saved
-    assert not Path(restarted.DEVICE_CACHE_FILE).exists()
-    assert not Path(restarted.DEVICE_CACHE_KEY_FILE).exists()
+    assert not Path(restarted.settings.DEVICE_CACHE_FILE).exists()
+    assert not Path(restarted.settings.DEVICE_CACHE_KEY_FILE).exists()
     assert _restart(webapp).app.test_client().get("/api/device-exclusions").json == saved
 
 
@@ -2627,14 +2635,14 @@ def test_preferences_error_never_reports_a_successful_save_or_empty_set(webapp, 
         raise OSError("disk full")
 
     with monkeypatch.context() as patch:
-        patch.setattr(webapp.device_preferences.core, "atomic_write", fail)
+        patch.setattr(device_preferences.core, "atomic_write", fail)
         response = client.patch("/api/device-exclusions", json={"exclude": ["lamp"]})
     assert response.status_code == 503 and response.json["error"] == "preferences_unavailable"
     assert client.get("/api/device-exclusions").json == saved
-    Path(webapp.DEVICE_PREFERENCES_FILE).write_text("corrupt")
+    Path(webapp.settings.DEVICE_PREFERENCES_FILE).write_text("corrupt")
     assert client.get("/api/device-exclusions").status_code == 503
     assert client.patch("/api/device-exclusions", json={"restore": ["plug"]}).status_code == 503
-    assert Path(webapp.DEVICE_PREFERENCES_FILE).read_text() == "corrupt"
+    assert Path(webapp.settings.DEVICE_PREFERENCES_FILE).read_text() == "corrupt"
 
 
 def test_two_tabs_delta_updates_do_not_lose_either_selection(webapp, monkeypatch):
@@ -2665,7 +2673,7 @@ def test_preferences_are_available_while_a_cloud_refresh_is_running(webapp, monk
         assert release.wait(3)
         return []
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", blocking)
+    monkeypatch.setattr(core, "devices_from_session", blocking)
     thread = threading.Thread(target=lambda: webapp.app.test_client().get("/api/devices?refresh=1"))
     thread.start()
     assert started.wait(2)
@@ -2680,14 +2688,14 @@ def test_preferences_are_available_while_a_cloud_refresh_is_running(webapp, monk
 def test_logout_cannot_race_a_preference_save_into_a_new_account(webapp, monkeypatch):
     client = _exclusion_logged_in(webapp, monkeypatch)
     saving, release = threading.Event(), threading.Event()
-    original_update = webapp._device_preferences.update
+    original_update = webapp.state.preferences.update
 
     def blocking_update(*args, **kwargs):
         saving.set()
         assert release.wait(3)
         return original_update(*args, **kwargs)
 
-    monkeypatch.setattr(webapp._device_preferences, "update", blocking_update)
+    monkeypatch.setattr(webapp.state.preferences, "update", blocking_update)
     results = {}
     writer = threading.Thread(target=lambda: results.update(save=webapp.app.test_client().patch(
         "/api/device-exclusions", json={"exclude": ["plug"]})))
@@ -2721,9 +2729,9 @@ def test_an_inflight_login_cannot_resurrect_a_logged_out_session(webapp, monkeyp
         assert release.wait(3)
         return dict(PREFERENCE_SESSION)
 
-    monkeypatch.setattr(webapp.core, "poll_login", blocking_login)
-    with webapp._lock:
-        webapp._pending["token"] = {"user_code": "account-a", "created_at": time.time()}
+    monkeypatch.setattr(core, "poll_login", blocking_login)
+    with webapp.state.pending_lock:
+        webapp.state.pending["token"] = {"user_code": "account-a", "created_at": time.time()}
     responses = []
     thread = threading.Thread(target=lambda: responses.append(webapp.app.test_client().post(
         "/api/login/poll", json={"token": "token"})))
@@ -2733,7 +2741,7 @@ def test_an_inflight_login_cannot_resurrect_a_logged_out_session(webapp, monkeyp
     release.set()
     thread.join(3)
     assert responses[0].status_code == 409
-    assert not Path(webapp.SESSION_FILE).exists()
+    assert not Path(webapp.settings.SESSION_FILE).exists()
 
 
 def test_real_qr_relogin_retains_only_the_same_accounts_preferences(webapp, monkeypatch):
@@ -2743,13 +2751,13 @@ def test_real_qr_relogin_retains_only_the_same_accounts_preferences(webapp, monk
                 dict(PREFERENCE_SESSION, user_code="account-b")]
 
     for index, session in enumerate(sessions):
-        monkeypatch.setattr(webapp.core, "poll_login", lambda *args: session)
+        monkeypatch.setattr(core, "poll_login", lambda *args: session)
         token = f"token-{index}"
-        with webapp._lock:
-            webapp._pending[token] = {"user_code": session["user_code"], "created_at": time.time()}
+        with webapp.state.pending_lock:
+            webapp.state.pending[token] = {"user_code": session["user_code"], "created_at": time.time()}
         assert client.post("/api/login/poll", json={"token": token}).json == {"status": "confirmed"}
         assert client.get("/api/device-exclusions").json["excluded_ids"] == (["plug"] if index == 0 else [])
-    assert webapp._device_preferences.get(saved["account_id"]) == saved
+    assert webapp.state.preferences.get(saved["account_id"]) == saved
 
 
 def test_logout_waits_for_sdk_token_save_then_removes_the_old_session(webapp, monkeypatch):
@@ -2760,12 +2768,12 @@ def test_logout_waits_for_sdk_token_save_then_removes_the_old_session(webapp, mo
     def sdk_refresh(session, path):
         fetching.set()
         assert release.wait(3)
-        webapp.core.save_session(path, dict(session, token_info={"access_token": "renewed"}))
+        core.save_session(path, dict(session, token_info={"access_token": "renewed"}))
         return []
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", sdk_refresh)
+    monkeypatch.setattr(core, "devices_from_session", sdk_refresh)
     ended = []
-    monkeypatch.setattr(webapp.core, "revoke_session", lambda session: ended.append(session["token_info"]) or True)
+    monkeypatch.setattr(core, "revoke_session", lambda session: ended.append(session["token_info"]) or True)
     fetch = threading.Thread(target=lambda: responses.append(webapp.app.test_client().get("/api/devices?refresh=1")))
     fetch.start()
     assert fetching.wait(2)
@@ -2781,7 +2789,7 @@ def test_logout_waits_for_sdk_token_save_then_removes_the_old_session(webapp, mo
     fetch.join(3)
     transition.join(3)
     assert len(responses) == 2 and all(response.status_code == 200 for response in responses)
-    assert not Path(webapp.SESSION_FILE).exists()
+    assert not Path(webapp.settings.SESSION_FILE).exists()
     assert ended == [{"access_token": "renewed"}], "Tuya is asked to end the token it still honours"
     assert webapp.app.test_client().get("/api/device-exclusions").status_code == 401
 
@@ -2789,8 +2797,8 @@ def test_logout_waits_for_sdk_token_save_then_removes_the_old_session(webapp, mo
 def test_restore_all_clears_large_sets_without_a_device_snapshot_or_cloud(webapp, monkeypatch):
     client = _exclusion_logged_in(webapp, monkeypatch, load_devices=False)
     digest = client.get("/api/device-exclusions").json["account_id"]
-    webapp._device_preferences.update(digest, exclude=[f"device-{number}" for number in range(2100)])
-    monkeypatch.setattr(webapp.core, "devices_from_session", _cloud_unavailable)
+    webapp.state.preferences.update(digest, exclude=[f"device-{number}" for number in range(2100)])
+    monkeypatch.setattr(core, "devices_from_session", _cloud_unavailable)
     result = client.patch("/api/device-exclusions", json={"restore_all": True, "account_id": digest})
     assert result.status_code == 200
     assert result.json == {"excluded_ids": [], "revision": 2, "account_id": digest}
@@ -2812,7 +2820,7 @@ def test_scan_mutations_check_account_and_return_account_context(webapp, monkeyp
     digest = client.get("/api/device-exclusions").json["account_id"]
     gate = threading.Event()
     fake = FakeScan({}, gate=gate)
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
     response = client.post("/api/lan/scan", json={"targets": "10.0.0.1", "account_id": "stale-account"})
     assert response.status_code == 409 and response.json["error"] == "account_changed"
     assert fake.calls == []
@@ -2821,7 +2829,7 @@ def test_scan_mutations_check_account_and_return_account_context(webapp, monkeyp
         assert started.status_code == 202 and started.json["account_id"] == digest
         progress = client.get("/api/lan/scan")
         assert progress.json["account_id"] == digest
-        job = webapp._lan_job
+        job = webapp.state.lan_job
         refusal = client.delete("/api/lan/scan", json={"account_id": "stale-account"})
         assert refusal.status_code == 409 and refusal.json["error"] == "account_changed"
         assert not job["cancel"].is_set()
@@ -2837,20 +2845,20 @@ def test_scan_preparation_rechecks_account_before_registering_a_job(webapp, monk
     client = _exclusion_logged_in(webapp, monkeypatch)
     digest = client.get("/api/device-exclusions").json["account_id"]
     fake = FakeScan({})
-    monkeypatch.setattr(webapp.lan_scan, "scan", fake)
+    monkeypatch.setattr(lan_scan, "scan", fake)
 
     def switch_account():
-        with webapp._account_lock:
-            webapp.core.save_session(webapp.SESSION_FILE, dict(PREFERENCE_SESSION, user_code="account-b"))
+        with webapp.state.account_lock:
+            core.save_session(webapp.settings.SESSION_FILE, dict(PREFERENCE_SESSION, user_code="account-b"))
 
-    monkeypatch.setattr(webapp.lan_scan, "require_scanner", switch_account)
+    monkeypatch.setattr(lan_scan, "require_scanner", switch_account)
     response = client.post("/api/lan/scan", json={"targets": "10.0.0.1", "account_id": digest})
     assert response.status_code == 409 and response.json["error"] == "account_changed"
-    assert webapp._lan_job is None and fake.calls == []
+    assert webapp.state.lan_job is None and fake.calls == []
 
 
 def _devices_with_homes(webapp):
-    return webapp.core.Devices([
+    return core.Devices([
         {"id": "plug", "name": "Plug", "local_key": "plug-key", "owner_id": "not-a-home"},
         {"id": "lamp", "name": "Lamp", "local_key": "lamp-key"}],
         homes=[{"id": 101, "name": "Main home"}, {"id": "202", "name": "Other home"},
@@ -2861,7 +2869,7 @@ def _devices_with_homes(webapp):
 def test_devices_adds_authoritative_home_memberships_and_keeps_full_snapshot(webapp, monkeypatch):
     client = _exclusion_logged_in(webapp, monkeypatch, load_devices=False)
     fetched = _devices_with_homes(webapp)
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda *args: fetched)
+    monkeypatch.setattr(core, "devices_from_session", lambda *args: fetched)
     response = client.get("/api/devices")
 
     assert response.status_code == 200
@@ -2871,7 +2879,7 @@ def test_devices_adds_authoritative_home_memberships_and_keeps_full_snapshot(web
     assert plug["home_ids"] == ["101", "202"] and plug["home_names"] == ["Main home", "Other home"]
     assert lamp["home_ids"] == ["202"] and lamp["home_names"] == ["Other home"]
     assert "home_ids" not in fetched[0], "web overlays leave source device records unchanged"
-    assert [device["id"] for device in webapp._session_devices(PREFERENCE_SESSION)] == ["plug", "lamp"]
+    assert [device["id"] for device in caches.session_devices(PREFERENCE_SESSION)] == ["plug", "lamp"]
     assert client.patch("/api/device-exclusions", json={"exclude": ["plug"]}).status_code == 200
     assert len(client.get("/api/devices").json["devices"]) == 2
 
@@ -2885,7 +2893,7 @@ def test_home_metadata_survives_cache_hits_and_restart(webapp, monkeypatch):
         calls.append(1)
         return fetched
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", fetch)
+    monkeypatch.setattr(core, "devices_from_session", fetch)
     first = client.get("/api/devices")
     assert client.get("/api/devices").json == first.json
     restarted = _restart(webapp)
@@ -2895,13 +2903,13 @@ def test_home_metadata_survives_cache_hits_and_restart(webapp, monkeypatch):
 
 def test_failed_home_refresh_retains_the_complete_cached_membership(webapp, monkeypatch):
     client = _exclusion_logged_in(webapp, monkeypatch, load_devices=False)
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda *args: _devices_with_homes(webapp))
+    monkeypatch.setattr(core, "devices_from_session", lambda *args: _devices_with_homes(webapp))
     first = client.get("/api/devices").json
 
     def failed_fetch(*args):
         raise RuntimeError("Home device request failed")
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", failed_fetch)
+    monkeypatch.setattr(core, "devices_from_session", failed_fetch)
     response = client.get("/api/devices?refresh=1")
     assert response.status_code == 200 and response.json["stale"] is True
     assert response.json["homes"] == first["homes"] and response.json["devices"] == first["devices"]
@@ -2912,7 +2920,7 @@ def test_old_cached_lists_have_no_home_metadata_until_explicit_refresh(webapp, m
     client = _exclusion_logged_in(webapp, monkeypatch)
     old = client.get("/api/devices").json
     assert "homes" not in old and all("home_ids" not in d for d in old["devices"])
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda *args: _devices_with_homes(webapp))
+    monkeypatch.setattr(core, "devices_from_session", lambda *args: _devices_with_homes(webapp))
     assert client.get("/api/devices").json == old
     refreshed = client.get("/api/devices?refresh=1").json
     assert len(refreshed["homes"]) == 3
@@ -2922,18 +2930,18 @@ def test_old_cached_lists_have_no_home_metadata_until_explicit_refresh(webapp, m
 
 def test_known_empty_homes_are_distinct_from_unavailable_home_metadata(webapp, monkeypatch):
     client = _exclusion_logged_in(webapp, monkeypatch, load_devices=False)
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda *args: webapp.core.Devices(
+    monkeypatch.setattr(core, "devices_from_session", lambda *args: core.Devices(
         [], homes=[{"id": "empty", "name": "An empty home"}]))
     response = client.get("/api/devices").json
     assert response["devices"] == [] and response["homes"] == [{"id": "empty", "name": "An empty home"}]
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda *args: webapp.core.Devices([]))
+    monkeypatch.setattr(core, "devices_from_session", lambda *args: core.Devices([]))
     refreshed = client.get("/api/devices?refresh=1").json
     assert refreshed["devices"] == [] and refreshed["homes"] == []
 
 
 def _devices_with_rooms(webapp):
     fetched = _devices_with_homes(webapp)
-    return webapp.core.Devices(list(fetched) + [{"id": "sensor", "name": "Sensor"}],
+    return core.Devices(list(fetched) + [{"id": "sensor", "name": "Sensor"}],
         homes=fetched.homes, home_ids=fetched.home_ids,
         device_rooms={"plug": {"id": 123, "name": "Kitchen", "display_order": 2}, "lamp": None})
 
@@ -2941,7 +2949,7 @@ def _devices_with_rooms(webapp):
 def test_rooms_distinguish_assigned_unassigned_and_failed_lookups_without_mutating_source(webapp, monkeypatch):
     client = _exclusion_logged_in(webapp, monkeypatch, load_devices=False)
     fetched = _devices_with_rooms(webapp)
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda *args: fetched)
+    monkeypatch.setattr(core, "devices_from_session", lambda *args: fetched)
 
     body = client.get("/api/devices").json
 
@@ -2954,7 +2962,7 @@ def test_rooms_distinguish_assigned_unassigned_and_failed_lookups_without_mutati
     assert all("room_status" not in device for device in fetched)
     assert client.patch("/api/device-exclusions", json={"exclude": ["plug"]}).status_code == 200
     assert len(client.get("/api/devices").json["devices"]) == 3
-    assert len(webapp._session_devices(PREFERENCE_SESSION)) == 3, "room filters cannot change scan inputs"
+    assert len(caches.session_devices(PREFERENCE_SESSION)) == 3, "room filters cannot change scan inputs"
 
 
 def test_rooms_survive_cache_hits_restart_and_failed_refresh_without_new_lookups(webapp, monkeypatch):
@@ -2965,7 +2973,7 @@ def test_rooms_survive_cache_hits_restart_and_failed_refresh_without_new_lookups
         calls.append(1)
         return _devices_with_rooms(webapp)
 
-    monkeypatch.setattr(webapp.core, "devices_from_session", fetch)
+    monkeypatch.setattr(core, "devices_from_session", fetch)
     first = client.get("/api/devices").json
     assert client.get("/api/devices").json == first
     restarted = _restart(webapp)
@@ -2975,7 +2983,7 @@ def test_rooms_survive_cache_hits_restart_and_failed_refresh_without_new_lookups
     def fail(*args):
         raise RuntimeError("Tuya offline")
 
-    monkeypatch.setattr(restarted.core, "devices_from_session", fail)
+    monkeypatch.setattr(core, "devices_from_session", fail)
     snapshot = restarted.app.test_client().get("/api/devices?refresh=1").json
     assert snapshot["stale"] is True and snapshot["refresh_failed"] is True
     assert snapshot["rooms_loaded"] is True and snapshot["devices"] == first["devices"]
@@ -2984,12 +2992,12 @@ def test_rooms_survive_cache_hits_restart_and_failed_refresh_without_new_lookups
 def test_legacy_home_cache_needs_explicit_refresh_for_rooms_without_inventing_changes(webapp, monkeypatch):
     client = _exclusion_logged_in(webapp, monkeypatch, load_devices=False)
     fetched = _devices_with_homes(webapp)
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda *args: fetched)
+    monkeypatch.setattr(core, "devices_from_session", lambda *args: fetched)
     first = client.get("/api/devices").json
     assert "rooms_loaded" not in first and all("room_status" not in device for device in first["devices"])
-    enriched = webapp.core.Devices(fetched, homes=fetched.homes, home_ids=fetched.home_ids,
+    enriched = core.Devices(fetched, homes=fetched.homes, home_ids=fetched.home_ids,
         device_rooms={"plug": {"id": "123", "name": "Kitchen"}, "lamp": None})
-    monkeypatch.setattr(webapp.core, "devices_from_session", lambda *args: enriched)
+    monkeypatch.setattr(core, "devices_from_session", lambda *args: enriched)
     assert client.get("/api/devices").json == first
 
     refreshed = client.get("/api/devices?refresh=1").json

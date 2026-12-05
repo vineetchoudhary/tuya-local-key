@@ -23,6 +23,7 @@ RUN pip install -r requirements-web.txt
 
 # App
 COPY tuya_devices.py app.py change_history.py device_cache.py device_preferences.py device_values.py lan_scan.py support_report.py updates.py pyproject.toml ./
+COPY web ./web
 COPY LICENSE NOTICE ./
 COPY templates ./templates
 COPY static ./static

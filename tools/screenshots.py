@@ -31,8 +31,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tools")]
 
 import demo_fleet                                                    # noqa: E402
+import device_cache                                                  # noqa: E402
+import device_values                                                 # noqa: E402
+import lan_scan                                                      # noqa: E402
+import tuya_devices as core                                          # noqa: E402
 from playwright.sync_api import Error as PlaywrightError             # noqa: E402
 from playwright.sync_api import sync_playwright                      # noqa: E402
+from web import caches, common                                       # noqa: E402
 from werkzeug.serving import make_server                             # noqa: E402
 
 OUT_DIR = os.path.join(ROOT, "docs", "screenshots")
@@ -90,13 +95,13 @@ class Fixture:
         import app
         self.app = importlib.reload(app)     # picks up the env above
         self.serve(demo_fleet.fleet())
-        self.app.core.devices_from_session = lambda session, path: self._devices
-        self.app.core.mint_qr_token = lambda user_code: DEMO_QR_TOKEN
-        self.app.core.poll_login = lambda token, user_code: None   # stays pending
-        self.app.lan_scan.scan = self._scan
+        core.devices_from_session = lambda session, path: self._devices
+        core.mint_qr_token = lambda user_code: DEMO_QR_TOKEN
+        core.poll_login = lambda token, user_code: None   # stays pending
+        lan_scan.scan = self._scan
         self._moved = {}
-        self.app.device_values.read = self._read
-        self.app._update_checker.status = lambda current_version, **kwargs: {
+        device_values.read = self._read
+        self.app.state.update_checker.status = lambda current_version, **kwargs: {
             "current_version": current_version, "available": False, "check_after_seconds": 86400,
             "status": "ok", "last_check_succeeded": True,
         }
@@ -123,28 +128,29 @@ class Fixture:
 
     def forget_devices(self):
         """Drop both caches, so the next list is a first list with no summary."""
-        with self.app._devices_fetch_lock:
-            with self.app._devices_cache_lock:
-                self.app._devices_cache = None
-                self.app._devices_cache_loaded = True
-        self.app._clear_lan()
-        self.app.device_cache.clear(self.app.DEVICE_CACHE_FILE,
-                                    self.app.DEVICE_CACHE_KEY_FILE,
-                                    self.app.LAN_CACHE_FILE)
+        state, settings = self.app.state, self.app.settings
+        with state.devices_fetch_lock:
+            with state.devices_cache_lock:
+                state.devices_cache = None
+                state.devices_cache_loaded = True
+        caches.clear_lan()
+        device_cache.clear(settings.DEVICE_CACHE_FILE,
+                           settings.DEVICE_CACHE_KEY_FILE,
+                           settings.LAN_CACHE_FILE)
 
     def remember_scan(self):
         """Store a finished scan, as if one ran earlier: results, no notice."""
         with open(self.session_file) as fh:
-            key = self.app._session_cache_key(json.load(fh))
-        with self.app._lan_lock:
-            self.app._save_lan(key, {
+            key = common.session_cache_key(json.load(fh))
+        with self.app.state.lan_lock:
+            caches.save_lan(key, {
                 "results": demo_fleet.lan_results(), "summary": None,
                 "targets": demo_fleet.LAN_SUBNET, "changes": None, "changes_at": None,
             })
 
     def history_at(self, when):
         """Record change history as if it were this time."""
-        self.app._history.clock = lambda: when
+        self.app.state.history_store.clock = lambda: when
 
     def scan_now(self, page, moved=None):
         """Run a scan the way Scan network does, and wait until it is saved.
@@ -178,7 +184,7 @@ class Fixture:
         return {"results": results, "summary": summary}
 
     def _read(self, context):
-        return {"status": "ok", "read_at": self.app._devices_cache["cached_at"] + 1,
+        return {"status": "ok", "read_at": self.app.state.devices_cache["cached_at"] + 1,
                 "dps": {"1": True, "9": 0, "19": 785, "20": 3410, "21": 2302, "22": 1284}}
 
     def close(self):

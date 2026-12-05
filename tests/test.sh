@@ -172,6 +172,7 @@ else
   run "$PYTHON_BIN" -m pytest \
     -n auto \
     --cov=app \
+    --cov=web \
     --cov=tuya_devices \
     --cov=lan_scan \
     --cov=device_cache \

@@ -32,8 +32,13 @@ from werkzeug.middleware.dispatcher import DispatcherMiddleware  # noqa: E402
 from werkzeug.serving import make_server  # noqa: E402
 
 import demo_devices  # noqa: E402
+import device_cache  # noqa: E402
+import device_values  # noqa: E402
+import lan_scan  # noqa: E402
 import support_report  # noqa: E402
+import tuya_devices as core  # noqa: E402
 import ui_gallery  # noqa: E402
+from web import caches  # noqa: E402
 
 pytestmark = pytest.mark.ui
 
@@ -75,10 +80,10 @@ def server(tmp_path_factory):
 
         app = importlib.reload(app)
         APP = app
-        mp.setattr(app.core, "devices_from_session", lambda session, path: DEVICES)
+        mp.setattr(core, "devices_from_session", lambda session, path: DEVICES)
         # Logging out asks Tuya to end the login. No test may make that call.
-        mp.setattr(app.core, "revoke_session", lambda session: True)
-        mp.setattr(app._update_checker, "status", lambda current_version, **kwargs: {
+        mp.setattr(core, "revoke_session", lambda session: True)
+        mp.setattr(app.state.update_checker, "status", lambda current_version, **kwargs: {
             "current_version": current_version, "available": False, "check_after_seconds": 86400,
         })
         def ingress(environ, start_response):
@@ -214,7 +219,7 @@ def clear_device_history(page, device_id=PLUG.id):
 
 @pytest.mark.parametrize("ingress,width", [(False, 1440), (True, 320)])
 def test_disabled_history_hides_device_option_and_removed_device_links(page, server, running_app, monkeypatch, ingress, width):
-    monkeypatch.setattr(running_app, "CHANGE_HISTORY", False)
+    monkeypatch.setattr(running_app.settings, "CHANGE_HISTORY", False)
     target = server + (INGRESS_PREFIX.lstrip("/") + "/" if ingress else "")
     page.set_viewport_size({"width": width, "height": 800})
     calls, errors = [], []
@@ -248,7 +253,7 @@ def test_open_tab_hides_history_option_when_server_disables_history(page, runnin
     open_panel(page, PLUG.name)
     page.locator("#panelHistoryOpen").click()
     expect(page.locator("#historyStatus")).to_contain_text("Tracking since")
-    monkeypatch.setattr(running_app, "CHANGE_HISTORY", False)
+    monkeypatch.setattr(running_app.settings, "CHANGE_HISTORY", False)
     calls = []
     page.on("request", lambda request: calls.append(request.url) if "/api/history" in request.url else None)
     page.locator("#historyRefresh").click()
@@ -353,12 +358,12 @@ def test_change_history_discards_late_filter_response(page, running_app):
 
 @pytest.mark.parametrize("problem", ["ciphertext", "missing_cloud_at", "room"])
 def test_change_history_unreadable_data_requires_confirmed_reset(page, running_app, problem):
-    path = Path(running_app.HISTORY_FILE)
+    path = Path(running_app.settings.HISTORY_FILE)
     if problem == "ciphertext":
         damaged = b"broken history"
     else:
         from cryptography.fernet import Fernet
-        cipher = Fernet(Path(running_app.HISTORY_KEY_FILE).read_bytes())
+        cipher = Fernet(Path(running_app.settings.HISTORY_KEY_FILE).read_bytes())
         document = json.loads(cipher.decrypt(path.read_bytes()))
         if problem == "missing_cloud_at":
             del document["cloud_at"]
@@ -602,12 +607,12 @@ def test_history_cards_show_changes_without_expanding_and_wrap_long_values(page,
 
 def test_history_inherited_change_identifies_gateway_without_device_navigation_buttons(page, running_app):
     account = clear_device_history(page)
-    snapshot = [running_app.core.web_dict(d) for d in DEVICES]
+    snapshot = [core.web_dict(d) for d in DEVICES]
     snapshot[demo_devices.PLUG].update(sub=True, gateway_id=LAMP.id)
-    running_app._history.observe_lan(account, {LAMP.id: {"status": "ok", "ip": "10.0.0.1", "version": "3.3"}},
+    running_app.state.history_store.observe_lan(account, {LAMP.id: {"status": "ok", "ip": "10.0.0.1", "version": "3.3"}},
                                      snapshot, "history-gateway-before")
     clear_device_history(page)
-    running_app._history.observe_lan(account, {LAMP.id: {"status": "ok", "ip": "10.0.0.2", "version": "3.3"}},
+    running_app.state.history_store.observe_lan(account, {LAMP.id: {"status": "ok", "ip": "10.0.0.2", "version": "3.3"}},
                                      snapshot, "history-gateway-after")
     open_panel(page, PLUG.name)
     page.locator("#panelHistoryOpen").click()
@@ -625,12 +630,12 @@ def test_history_inherited_change_identifies_gateway_without_device_navigation_b
 
 def test_history_gateway_entry_counts_its_sub_devices(page, running_app):
     account = clear_device_history(page)
-    snapshot = [running_app.core.web_dict(d) for d in DEVICES]
+    snapshot = [core.web_dict(d) for d in DEVICES]
     snapshot[demo_devices.PLUG].update(sub=True, gateway_id=LAMP.id)
-    running_app._history.observe_lan(account, {LAMP.id: {"status": "ok", "ip": "10.0.0.1", "version": "3.3"}},
+    running_app.state.history_store.observe_lan(account, {LAMP.id: {"status": "ok", "ip": "10.0.0.1", "version": "3.3"}},
                                      snapshot, "history-count-before")
     clear_device_history(page, LAMP.id)
-    running_app._history.observe_lan(account, {LAMP.id: {"status": "ok", "ip": "10.0.0.2", "version": "3.3"}},
+    running_app.state.history_store.observe_lan(account, {LAMP.id: {"status": "ok", "ip": "10.0.0.2", "version": "3.3"}},
                                      snapshot, "history-count-after")
     open_panel(page, LAMP.name)
     page.locator("#panelHistoryOpen").click()
@@ -642,10 +647,10 @@ def test_history_gateway_entry_counts_its_sub_devices(page, running_app):
 
 def test_change_history_reopening_restores_filters_older_entries_observation_details_and_scroll(page, running_app):
     account_id = clear_device_history(page)
-    snapshot = [running_app.core.web_dict(d) for d in DEVICES]
+    snapshot = [core.web_dict(d) for d in DEVICES]
     for i in range(55):
         snapshot[demo_devices.PLUG]["name"] = f"History lamp {i}"
-        running_app._history.observe_cloud(account_id, snapshot, f"panel-history-{i}")
+        running_app.state.history_store.observe_cloud(account_id, snapshot, f"panel-history-{i}")
     open_panel(page, PLUG.name)
     page.locator("#panelHistoryOpen").click()
     expect(page.locator("#historyEntries .history-entry")).to_have_count(50)
@@ -1081,15 +1086,15 @@ def _forget_devices(app):
     """Drop the cached list so the next load fetches DEVICES again."""
     # Closing the browser aborts its requests, but a server-side fetch can still
     # be finishing. Let it finish before clearing what the next test will see.
-    with app._devices_fetch_lock:
-        with app._devices_cache_lock:
-            app._devices_cache = None
-            app._devices_cache_loaded = True
-        app._clear_lan()
-        app.device_cache.clear(app.DEVICE_CACHE_FILE, app.DEVICE_CACHE_KEY_FILE, app.LAN_CACHE_FILE)
+    with app.state.devices_fetch_lock:
+        with app.state.devices_cache_lock:
+            app.state.devices_cache = None
+            app.state.devices_cache_loaded = True
+        caches.clear_lan()
+        device_cache.clear(app.settings.DEVICE_CACHE_FILE, app.settings.DEVICE_CACHE_KEY_FILE, app.settings.LAN_CACHE_FILE)
         # Visibility preferences intentionally outlive cache clears in the app.
         # Each browser test still needs its own account preference state.
-        Path(app.DEVICE_PREFERENCES_FILE).unlink(missing_ok=True)
+        Path(app.settings.DEVICE_PREFERENCES_FILE).unlink(missing_ok=True)
 
 
 @pytest.fixture()
@@ -1099,13 +1104,13 @@ def running_app(server):
 
 
 def _serves(app, monkeypatch, devices):
-    monkeypatch.setattr(app.core, "devices_from_session", lambda session, path: devices)
+    monkeypatch.setattr(core, "devices_from_session", lambda session, path: devices)
 
 
 def _raises(app, monkeypatch, error):
     def fail(session, path):
         raise error
-    monkeypatch.setattr(app.core, "devices_from_session", fail)
+    monkeypatch.setattr(core, "devices_from_session", fail)
 
 
 def _with_rotated_key(value="ROTATED-KEY-9999"):
@@ -1280,7 +1285,7 @@ def _scans(app, monkeypatch, *rounds, **summary):
             **summary,
         }}
 
-    monkeypatch.setattr(app.lan_scan, "scan", scan)
+    monkeypatch.setattr(lan_scan, "scan", scan)
     return calls
 
 
@@ -1300,7 +1305,7 @@ def _held_scan(app, monkeypatch):
             "duration": 1.0, "finished_at": 1_752_000_100,
         }}
 
-    monkeypatch.setattr(app.lan_scan, "scan", scan)
+    monkeypatch.setattr(lan_scan, "scan", scan)
     return release
 
 
@@ -2267,7 +2272,7 @@ def test_ui_text_uses_no_semicolons_or_em_dashes(page, running_app, monkeypatch)
 @pytest.fixture()
 def restores_session(running_app):
     """For a test that really logs out: put the shared session back afterwards."""
-    path = Path(running_app.SESSION_FILE)
+    path = Path(running_app.settings.SESSION_FILE)
     saved = path.read_text()
     yield running_app
     path.write_text(saved)
@@ -2286,7 +2291,7 @@ def test_log_out_asks_first_and_cancel_keeps_everything(page, running_app):
 
     assert dialog.is_hidden()
     assert page.locator("#devices").is_visible()
-    assert os.path.exists(running_app.SESSION_FILE)
+    assert os.path.exists(running_app.settings.SESSION_FILE)
     page.wait_for_function("document.activeElement.id === 'logoutBtn'")
 
 
@@ -2301,7 +2306,7 @@ def test_escape_and_the_backdrop_cancel_without_closing_the_panel(page, running_
     page.click("#logoutBtn")
     page.mouse.click(5, 5)
     assert page.locator("#logoutDialog").is_hidden()
-    assert os.path.exists(running_app.SESSION_FILE)
+    assert os.path.exists(running_app.settings.SESSION_FILE)
 
 
 def test_confirming_logs_out(page, restores_session):
@@ -2312,7 +2317,7 @@ def test_confirming_logs_out(page, restores_session):
     # Behind a plain-HTTP proxy that rewrites Host, this header lets the page's own changes through.
     assert logout.value.headers.get("x-requested-with") == "tuya-local-key"
     page.wait_for_selector("#login:not(.hidden)")
-    assert not os.path.exists(restores_session.SESSION_FILE)
+    assert not os.path.exists(restores_session.settings.SESSION_FILE)
     assert page.locator("#headerActions").is_hidden()
     assert page.locator("#banner").is_hidden(), "Tuya confirmed, so there is nothing to add"
 
@@ -2324,7 +2329,7 @@ def test_logging_out_says_when_tuya_did_not_confirm(page, restores_session, monk
         waiting.wait(5)
         raise ConnectionError("ConnectTimeout")
 
-    monkeypatch.setattr(restores_session.core, "revoke_session", unreachable)
+    monkeypatch.setattr(core, "revoke_session", unreachable)
 
     page.click("#logoutBtn")
     page.click("#logoutConfirm")
@@ -2337,7 +2342,7 @@ def test_logging_out_says_when_tuya_did_not_confirm(page, restores_session, monk
 
     # Logged out here all the same. The notice says what could not be confirmed.
     page.wait_for_selector("#login:not(.hidden)")
-    assert not os.path.exists(restores_session.SESSION_FILE)
+    assert not os.path.exists(restores_session.settings.SESSION_FILE)
     page.wait_for_selector("#banner:not(.hidden)")
     assert "Tuya did not confirm that the login ended" in page.locator("#banner").inner_text()
 
@@ -2354,14 +2359,14 @@ def test_log_out_from_the_menu_asks_too(page, running_app):
     page.click("#logoutCancel")
     # The dialog's close event, which moves focus, fires just after the click.
     page.wait_for_function("document.activeElement.id === 'moreBtn'")
-    assert os.path.exists(running_app.SESSION_FILE)
+    assert os.path.exists(running_app.settings.SESSION_FILE)
 
 
 def test_an_unavailable_scanner_is_explained_and_the_list_stays(page, running_app, monkeypatch):
     def unavailable():
-        raise running_app.lan_scan.ScannerUnavailable("tinytuya could not be loaded (ImportError)")
+        raise lan_scan.ScannerUnavailable("tinytuya could not be loaded (ImportError)")
 
-    monkeypatch.setattr(running_app.lan_scan, "require_scanner", unavailable)
+    monkeypatch.setattr(lan_scan, "require_scanner", unavailable)
     page.click("#scanBtn")
     page.fill("#scanTargets", "192.168.2.0/24")
     page.click("#scanStart")
@@ -3999,7 +4004,7 @@ def test_exclusions_mismatched_account_responses_do_not_render_a_mixed_device_li
 def test_exclusions_account_changed_during_save_requires_reload_and_never_replays_selection(
         page, restores_session):
     select_devices(page, PLUG, LAMP)
-    path = Path(restores_session.SESSION_FILE)
+    path = Path(restores_session.settings.SESSION_FILE)
     session = json.loads(path.read_text())
     session["user_code"] = "a-different-account"
     path.write_text(json.dumps(session))
@@ -4198,7 +4203,7 @@ HOME_MEMBERSHIP = {
 
 def serves_homes(page, app, monkeypatch, *, devices=DEVICES, homes=HOMES,
                  membership=HOME_MEMBERSHIP):
-    _serves(app, monkeypatch, app.core.Devices(devices, homes=homes, home_ids=membership))
+    _serves(app, monkeypatch, core.Devices(devices, homes=homes, home_ids=membership))
     refreshed(page, "#filtersBtn")
 
 
@@ -4257,7 +4262,7 @@ def test_homes_remembered_filter_is_scoped_to_the_logged_in_account(
         page, restores_session, monkeypatch):
     serves_homes(page, restores_session, monkeypatch)
     select_home(page, "home-a")
-    path = Path(restores_session.SESSION_FILE)
+    path = Path(restores_session.settings.SESSION_FILE)
     original_session = json.loads(path.read_text())
     another_session = dict(original_session, user_code="different-home-account")
     path.write_text(json.dumps(another_session))
@@ -4321,7 +4326,7 @@ def test_homes_old_snapshot_requires_explicit_refresh_and_never_infers_membershi
     page.on("request", lambda request: refreshed_requests.append(request.url)
             if "/api/devices?refresh=1" in request.url else None)
     _serves(running_app, monkeypatch,
-            running_app.core.Devices(DEVICES, homes=HOMES, home_ids=HOME_MEMBERSHIP))
+            core.Devices(DEVICES, homes=HOMES, home_ids=HOME_MEMBERSHIP))
     page.reload(wait_until="networkidle")
     open_filters(page)
     expect(page.locator("#homeHint [data-refresh-homes]")).to_be_visible()
@@ -4673,7 +4678,7 @@ DEVICE_ROOMS = {
 
 def serves_rooms(page, app, monkeypatch, *, rooms=DEVICE_ROOMS, devices=DEVICES,
                  homes=HOMES, membership=HOME_MEMBERSHIP):
-    _serves(app, monkeypatch, app.core.Devices(devices, homes=homes,
+    _serves(app, monkeypatch, core.Devices(devices, homes=homes,
         home_ids=membership, device_rooms=rooms))
     refreshed(page, "#filtersBtn")
 
@@ -4772,13 +4777,13 @@ def test_rooms_choice_survives_reload_and_is_scoped_to_the_account(page, restore
     page.reload(wait_until="networkidle")
     expect(page.locator("#roomFilter")).to_have_value("room:living")
     assert listed_ids(page) == [LAMP.id]
-    original = restores_session.core.load_session(restores_session.SESSION_FILE)
-    restores_session.core.save_session(restores_session.SESSION_FILE, dict(original, user_code="room-account-b"))
+    original = core.load_session(restores_session.settings.SESSION_FILE)
+    core.save_session(restores_session.settings.SESSION_FILE, dict(original, user_code="room-account-b"))
     refreshed(page, "#filtersBtn")
     expect(page.locator("#homeFilter")).to_have_value("")
     expect(page.locator("#roomFilter")).to_have_value("")
     select_room(page, "none")
-    restores_session.core.save_session(restores_session.SESSION_FILE, original)
+    core.save_session(restores_session.settings.SESSION_FILE, original)
     refreshed(page, "#filtersBtn")
     expect(page.locator("#homeFilter")).to_have_value("home:home-b")
     expect(page.locator("#roomFilter")).to_have_value("room:living")
@@ -4795,7 +4800,7 @@ def test_rooms_old_snapshot_requires_explicit_refresh_and_preserves_remembered_r
     expect(page.locator("#roomHint")).to_contain_text("Room information is not in this saved list")
     requests = []
     page.on("request", lambda request: requests.append(request.url) if "refresh=1" in request.url else None)
-    _serves(running_app, monkeypatch, running_app.core.Devices(DEVICES, homes=HOMES,
+    _serves(running_app, monkeypatch, core.Devices(DEVICES, homes=HOMES,
         home_ids=HOME_MEMBERSHIP, device_rooms=DEVICE_ROOMS))
     page.reload(wait_until="networkidle")
     assert requests == []
@@ -4935,7 +4940,7 @@ def test_rooms_keep_gateway_setup_and_scan_evidence_outside_the_selected_room(pa
 def test_filters_stay_anchored_after_first_metadata_refresh(page, running_app, monkeypatch, width, hint):
     page.set_viewport_size({"width": width, "height": 800})
     open_filters(page)
-    _serves(running_app, monkeypatch, running_app.core.Devices(DEVICES, homes=HOMES,
+    _serves(running_app, monkeypatch, core.Devices(DEVICES, homes=HOMES,
         home_ids=HOME_MEMBERSHIP, device_rooms=DEVICE_ROOMS))
     with page.expect_response(lambda response: response.url.endswith("/api/devices?refresh=1")):
         page.locator(f"[data-refresh-{hint}]").click()
@@ -5081,14 +5086,14 @@ def test_device_filters_persist_per_account_and_survive_cached_reload(page, rest
     expect(page.locator("#statusFilter")).to_have_value("cloud:online")
     expect(page.locator("#categoryFilter")).to_have_value("category:dj")
     assert listed_ids(page) == [LAMP.id]
-    original = restores_session.core.load_session(restores_session.SESSION_FILE)
-    restores_session.core.save_session(restores_session.SESSION_FILE, dict(original, user_code="filter-account-b"))
+    original = core.load_session(restores_session.settings.SESSION_FILE)
+    core.save_session(restores_session.settings.SESSION_FILE, dict(original, user_code="filter-account-b"))
     refreshed(page, "#filtersBtn")
     expect(page.locator("#statusFilter")).to_have_value("")
     expect(page.locator("#categoryFilter")).to_have_value("")
     select_status(page, "cloud:offline")
     select_category(page, "mcs")
-    restores_session.core.save_session(restores_session.SESSION_FILE, original)
+    core.save_session(restores_session.settings.SESSION_FILE, original)
     refreshed(page, "#filtersBtn")
     expect(page.locator("#statusFilter")).to_have_value("cloud:online")
     expect(page.locator("#categoryFilter")).to_have_value("category:dj")
@@ -5280,7 +5285,7 @@ def fix_heading(page):
 def fresh_scans(app, monkeypatch, *rounds):
     """Wizard success requires results produced during the requested job."""
     calls = _scans(app, monkeypatch, *rounds)
-    original = app.lan_scan.scan
+    original = lan_scan.scan
 
     def scan(*args, **kwargs):
         outcome = original(*args, **kwargs)
@@ -5288,7 +5293,7 @@ def fresh_scans(app, monkeypatch, *rounds):
             result["checked_at"] = time.time()
         return outcome
 
-    monkeypatch.setattr(app.lan_scan, "scan", scan)
+    monkeypatch.setattr(lan_scan, "scan", scan)
     return calls
 
 
@@ -5458,9 +5463,9 @@ def test_fix_connection_keeps_protocol_31_key_verification_unconfirmed(page, run
 
 def test_fix_connection_explains_an_unavailable_scanner(page, running_app, monkeypatch):
     def unavailable():
-        raise running_app.lan_scan.ScannerUnavailable("unavailable")
+        raise lan_scan.ScannerUnavailable("unavailable")
 
-    monkeypatch.setattr(running_app.lan_scan, "require_scanner", unavailable)
+    monkeypatch.setattr(lan_scan, "require_scanner", unavailable)
     open_fix(page)
     fix_test(page)
     expect(fix_heading(page)).to_have_text("The network checker is unavailable")
@@ -5693,7 +5698,7 @@ def values_ready(page, app, monkeypatch, reply=None):
         return copy.deepcopy(reply or {"status": "ok", "dps": {"1": False, "19": 427, "101": "extra value"},
                                        "read_at": demo_devices.UPDATE_TIME})
 
-    monkeypatch.setattr(app.device_values, "read", read)
+    monkeypatch.setattr(device_values, "read", read)
     return calls
 
 
@@ -5741,7 +5746,7 @@ def test_current_values_failed_retry_keeps_previous_values_and_their_old_timesta
     values_read(page).click()
     expect(values_read(page)).to_have_text("Read again")
     timestamp = page.locator("[data-values-read-at]").inner_text()
-    monkeypatch.setattr(running_app.device_values, "read", lambda context: {"status": "connection_failed"})
+    monkeypatch.setattr(device_values, "read", lambda context: {"status": "connection_failed"})
     values_read(page).click()
     expect(page.locator("#valuesBody .values-notice")).to_contain_text("Could not open a local connection")
     assert "previous reading is still shown" in page.locator("#valuesBody .values-notice").inner_text()
@@ -5763,7 +5768,7 @@ def test_current_values_read_targets_the_child_node_through_its_gateway(page, ru
         calls.append(context)
         return {"status": "ok", "dps": {"1": True}, "read_at": demo_devices.UPDATE_TIME}
 
-    monkeypatch.setattr(running_app.device_values, "read", read)
+    monkeypatch.setattr(device_values, "read", read)
     open_values(page, child.name)
     values_read(page).click()
     expect(values_read(page)).to_have_text("Read again")
@@ -6205,7 +6210,7 @@ def test_disabled_update_checks_hide_cached_badges_and_make_no_requests(page, ru
     page.set_viewport_size({"width": width, "height": 1000})
     page.emulate_media(color_scheme="dark" if width == 320 else "light")
     seed_cached_update(page)
-    monkeypatch.setattr(running_app, "CHECK_FOR_UPDATES", False)
+    monkeypatch.setattr(running_app.settings, "CHECK_FOR_UPDATES", False)
     calls, errors = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route("**/api/updates*", lambda route: calls.append(route.request) or route.fulfill(
@@ -6234,7 +6239,7 @@ def test_an_open_tab_stops_checks_when_the_server_disables_updates(page, running
     if method == "automatic":
         seed_cached_update(page)
         expect(page.locator("#updateBadge")).to_be_visible()
-    monkeypatch.setattr(running_app, "CHECK_FOR_UPDATES", False)
+    monkeypatch.setattr(running_app.settings, "CHECK_FOR_UPDATES", False)
     requests = []
     page.on("request", lambda request: requests.append(request) if "/api/updates" in request.url else None)
     if method == "automatic":
