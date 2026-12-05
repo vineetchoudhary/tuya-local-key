@@ -87,12 +87,7 @@ def login_poll():
             except Exception as e:
                 return jsonify({"error": f"session_save_failed: {e}"}), 500
             state.account_generation += 1
-            try:
-                same_account = bool(old_session) and device_preferences.account_id(old_session) == device_preferences.account_id(session)
-            except device_preferences.AccountIdentityError:
-                same_account = False
-            if not same_account:
-                history.purge_history()
+            history.resume_history_after_login(old_session, session)
             with state.pending_lock:
                 state.pending.pop(token, None)
             caches.clear_devices_cache()

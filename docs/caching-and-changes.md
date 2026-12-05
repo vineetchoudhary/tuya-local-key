@@ -12,7 +12,7 @@ These files are stored beside the session file:
 | `lan.cache` | Encrypted network scan results. |
 | `cache.key` | Key for both caches. |
 
-Logging out deletes the saved login, the caches, and their key. It also asks Tuya to end the login, so a copy of the session file stops working. If Tuya cannot confirm that, the app says so and still logs out here. A new QR login also deletes the caches, so scan again afterwards. Each key is stored beside its encrypted file, so protect the data directory and its backups. Home Assistant backups leave out the saved login, both caches, and their key, so log in again after restoring one.
+Logging out deletes the saved login, the caches, and their key. It also asks Tuya to end the login, so a copy of the session file stops working. If Tuya cannot confirm that, the app says so and still logs out here. A new QR login also deletes the caches, so scan again afterwards. Each key is stored beside its encrypted file, so protect the data directory and its backups. Home Assistant backups leave out the saved login, both caches, and their key, so log in again after restoring one. Backups keep [change history](#change-history), and logging in to the same account brings it back.
 
 ### When Tuya Cannot Be Reached
 
@@ -60,7 +60,7 @@ History is encrypted in `change-history.enc`, with its own key in `history.key`,
 
 By default, history is kept for 90 days, up to 10,000 entries and 16 MiB. Older entries may be removed sooner to stay within these limits. Use `HISTORY_RETENTION_DAYS` to change the number of days.
 
-History survives restarts, updates, expired logins, and a new QR login to the same account.
+History survives restarts, updates, expired logins, and a new QR login to the same account. After a Home Assistant backup restore, it comes back when you log in to the account it belongs to. A login to another account deletes it.
 
 - **Dismiss** hides a change notice in that browser. History is kept.
 - **Clear history** clears the open device's history only. Other devices keep theirs, including shared gateway entries.

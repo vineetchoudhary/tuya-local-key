@@ -1,6 +1,7 @@
 """Fresh observations, account transitions, and history HTTP contracts."""
 
 import copy
+import fcntl
 import importlib
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from cryptography.fernet import Fernet
 
 import lan_scan
 import tuya_devices as core
@@ -108,6 +110,164 @@ def test_same_account_qr_reauthentication_retains_journal(environment, monkeypat
     assert len(history(client)["events"]) == 2
 
 
+def _login_from_restored_backup(module, monkeypatch, user_code):
+    # The backup restores the journal and its key. It has no login or device caches.
+    Path(module.settings.SESSION_FILE).unlink()
+    caches.clear_devices_cache()
+    module = importlib.reload(module)
+    client = module.app.test_client()
+    assert client.get("/api/state").json == {"logged_in": False}
+    assert client.get("/api/history").status_code == 401
+
+    module.state.pending["qr"] = {"user_code": user_code, "created_at": time.time()}
+    monkeypatch.setattr(core, "poll_login", lambda *a: dict(SESSION, user_code=user_code, terminal_id="restored"))
+    assert client.post("/api/login/poll", json={"token": "qr"}).json == {"status": "confirmed"}
+    return client
+
+
+def test_same_account_recovers_history_after_backup_restore(environment, monkeypatch):
+    module, client, state = environment
+    refresh(client)
+    state["devices"][0].name = "Before backup"
+    refresh(client)
+    before = history(client)
+
+    client = _login_from_restored_backup(module, monkeypatch, SESSION["user_code"])
+
+    restored = history(client)
+    assert restored["epoch"] == before["epoch"]
+    assert restored["events"] == before["events"]
+    state["devices"][0].name = "After restore"
+    refresh(client)
+    assert history(client)["events"][0]["changes"][0]["before"] == "Before backup"
+
+
+def test_different_account_login_removes_restored_history(environment, monkeypatch):
+    module, client, _ = environment
+    refresh(client)
+    old_account = history(client)["account_id"]
+
+    client = _login_from_restored_backup(module, monkeypatch, "account-b")
+
+    assert not Path(module.settings.HISTORY_FILE).exists() and not Path(module.settings.HISTORY_KEY_FILE).exists()
+    assert history(client)["events"] == []
+    assert client.get("/api/history", query_string={"account_id": old_account}).status_code == 409
+
+
+@pytest.mark.parametrize("unreadable", ["history_invalid", "history_version", "history_key_unavailable"])
+def test_unreadable_restored_history_stays_available_for_reset(environment, monkeypatch, unreadable):
+    module, client, _ = environment
+    refresh(client)
+    journal, key = Path(module.settings.HISTORY_FILE), Path(module.settings.HISTORY_KEY_FILE)
+    if unreadable == "history_invalid":
+        journal.write_bytes(b"broken backup")
+    elif unreadable == "history_version":   # a journal from a newer app
+        journal.write_bytes(Fernet(key.read_bytes().strip()).encrypt(json.dumps({"version": 99}).encode()))
+    else:
+        key.unlink()
+    restored = journal.read_bytes()
+
+    client = _login_from_restored_backup(module, monkeypatch, SESSION["user_code"])
+
+    response = client.get("/api/history")
+    assert response.status_code == 503 and response.json["error"] == unreadable
+    assert response.json["reset_token"]
+    assert journal.read_bytes() == restored and key.exists() == (unreadable != "history_key_unavailable")
+
+
+def test_login_removes_restored_history_it_cannot_check(environment, monkeypatch):
+    module, client, _ = environment
+    refresh(client)
+    # Another process holds the journal while account B logs in, so nothing can tell whose it is.
+    held = os.open(module.settings.HISTORY_FILE + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        client = _login_from_restored_backup(module, monkeypatch, "account-b")
+    finally:
+        os.close(held)
+
+    assert not Path(module.settings.HISTORY_FILE).exists() and not Path(module.settings.HISTORY_KEY_FILE).exists()
+    refresh(client)
+    assert history(client)["events"] == [] and history(client)["recording_error"] is None
+
+
+@pytest.mark.parametrize("user_code,kept", [(SESSION["user_code"], 1), ("account-b", 0)],
+                         ids=["same-account", "other-account"])
+def test_history_in_memory_stays_only_with_its_account_after_an_outside_logout(
+        environment, monkeypatch, user_code, kept):
+    module, _, state = environment
+    monkeypatch.setenv("DEVICE_CACHE", "off")
+    client = importlib.reload(module).app.test_client()
+    refresh(client)
+    state["devices"][0].name = "Renamed in memory"
+    refresh(client)
+    # The CLI's --logout, say, removes the session file the app shares, and no backup fills memory.
+    Path(module.settings.SESSION_FILE).unlink()
+
+    module.state.pending["qr"] = {"user_code": user_code, "created_at": time.time()}
+    monkeypatch.setattr(core, "poll_login", lambda *a: dict(SESSION, user_code=user_code, terminal_id="next"))
+    assert client.post("/api/login/poll", json={"token": "qr"}).json == {"status": "confirmed"}
+
+    assert len(history(client)["events"]) == kept
+    refresh(client)
+    assert history(client)["recording_error"] is None
+
+
+def test_login_without_an_account_identity_removes_saved_history(environment, monkeypatch):
+    module, client, _ = environment
+    refresh(client)
+    module.state.pending["qr"] = {"user_code": "account-b", "created_at": time.time()}
+    monkeypatch.setattr(core, "poll_login", lambda *a: dict(SESSION, user_code="account-b", endpoint=""))
+
+    assert client.post("/api/login/poll", json={"token": "qr"}).json == {"status": "confirmed"}
+
+    assert not Path(module.settings.HISTORY_FILE).exists()
+    assert client.get("/api/history").json["error"] == "account_identity_unavailable"
+
+
+@pytest.mark.parametrize("user_code", [SESSION["user_code"], "account-b"], ids=["same-account", "other-account"])
+def test_login_deletes_history_that_a_logout_could_not(environment, monkeypatch, user_code):
+    module, client, _ = environment
+    refresh(client)
+    journal = Path(module.settings.HISTORY_FILE)
+
+    def refused(path, **kwargs):
+        raise PermissionError("read-only")
+
+    with monkeypatch.context() as read_only:
+        read_only.setattr(Path, "unlink", refused)
+        response = client.post("/api/logout")
+    assert response.status_code == 207 and response.json["history_error"] == "history_delete_failed"
+    assert journal.exists()
+
+    # The logout promised the delete. While the app runs, even the same account does not get the journal back.
+    module.state.pending["qr"] = {"user_code": user_code, "created_at": time.time()}
+    monkeypatch.setattr(core, "poll_login", lambda *a: dict(SESSION, user_code=user_code, terminal_id="next"))
+    assert client.post("/api/login/poll", json={"token": "qr"}).json == {"status": "confirmed"}
+
+    assert not journal.exists() and not Path(module.settings.HISTORY_KEY_FILE).exists()
+    assert history(client)["events"] == []
+    refresh(client)
+    assert history(client)["recording_error"] is None
+
+
+def test_login_removes_history_when_checking_it_fails_unexpectedly(environment, monkeypatch):
+    module, client, _ = environment
+    refresh(client)
+    Path(module.settings.SESSION_FILE).unlink()
+
+    def broken(account, *, recheck=False):
+        raise RuntimeError("a bug in history")
+
+    monkeypatch.setattr(module.state.history_store, "activate", broken)
+    module.state.pending["qr"] = {"user_code": "account-b", "created_at": time.time()}
+    monkeypatch.setattr(core, "poll_login", lambda *a: dict(SESSION, user_code="account-b", terminal_id="next"))
+
+    # The login still works, and a journal nobody checked does not stay for another account.
+    assert client.post("/api/login/poll", json={"token": "qr"}).json == {"status": "confirmed"}
+    assert not Path(module.settings.HISTORY_FILE).exists() and not Path(module.settings.HISTORY_KEY_FILE).exists()
+
+
 def test_account_switch_and_logout_remove_old_journal(environment, monkeypatch):
     module, client, state = environment
     refresh(client)
@@ -125,6 +285,9 @@ def test_account_switch_and_logout_remove_old_journal(environment, monkeypatch):
     assert client.post("/api/logout").status_code == 200
     assert not Path(module.settings.HISTORY_FILE).exists() and not Path(module.settings.HISTORY_KEY_FILE).exists()
     assert client.get("/api/history").status_code == 401
+    module.state.pending["qr"] = {"user_code": "account-b", "created_at": time.time()}
+    assert client.post("/api/login/poll", json={"token": "qr"}).status_code == 200
+    assert history(client)["events"] == []
 
 
 def test_clear_rejects_stale_account_or_epoch_and_keeps_comparison_baseline(environment):

@@ -69,6 +69,42 @@ def purge_history():
         return "history_delete_failed"
 
 
+# A journal nothing can read stays for Reset saved history, which offers to
+# delete it. Whose it is cannot be told either way.
+UNREADABLE_HISTORY = frozenset({"history_invalid", "history_version", "history_key_unavailable"})
+
+
+def resume_history_after_login(previous_session, session):
+    """Keep saved history only for the account it belongs to. Hold the account lock."""
+    try:
+        account = device_preferences.account_id(session)
+    except device_preferences.AccountIdentityError:
+        # Nothing ties this login to the saved history.
+        purge_history()
+        return
+
+    try:
+        previous_account = device_preferences.account_id(previous_session)
+    except device_preferences.AccountIdentityError:
+        previous_account = None
+
+    if previous_account is not None:
+        if previous_account != account:
+            purge_history()
+        return
+
+    # No saved login: Home Assistant can restore the journal and its key
+    # without one. Keep the journal once it reads as this account's. Anything
+    # else, such as a journal another process holds, could be another account's.
+    try:
+        error = state.history_store.activate(account, recheck=True)
+    except Exception as unexpected:
+        history_unexpected(unexpected)
+        error = "history_unexpected"
+    if error is not None and error not in UNREADABLE_HISTORY:
+        purge_history()
+
+
 def _history_reset_token(account):
     stamps = []
     for path in (Path(settings.HISTORY_FILE), Path(settings.HISTORY_KEY_FILE)):

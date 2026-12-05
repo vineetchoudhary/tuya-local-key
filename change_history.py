@@ -984,17 +984,34 @@ class HistoryStore:
         except OSError:
             raise HistoryError("history_save_failed") from None
 
-    def activate(self, account):
+    def activate(self, account, *, recheck=False):
         """Resume retention after a restart without fetching from Tuya.
 
         Every page load calls this. Only the first call for an account reads
-        the journal: the hourly timer it starts keeps retention going.
+        the journal. A login without a saved session passes recheck, because a
+        backup can restore the journal and its key without a login. Return
+        None when the saved history is this account's or there is none, and an
+        error code when it is another account's or could not be checked.
         """
-        if not self.enabled or not self.persist or self._config_error or not self.path.exists():
-            return
         with self._lock:
-            if self._activated == account:
-                return
+            if self._pending_delete:
+                return "history_delete_failed"
+            if not self.enabled or not self.persist or not self.path.exists():
+                if not recheck:
+                    return None
+                # A backup never fills memory, but a login that something else
+                # ended, such as the CLI, leaves the last account's history here.
+                if self._memory is not None and self._memory["account_id"] != account:
+                    return "account_changed"
+                # Nothing here reads these files: any while history is off or
+                # kept in memory, and a key without its journal. So nothing
+                # ties them to this account either.
+                return "account_changed" if self.path.exists() or self.key_path.exists() else None
+            if self._config_error:
+                # Never read with limits nobody configured, so whose it is stays unknown.
+                return self._config_error if recheck else None
+            if self._activated == account and not recheck:
+                return None
             self._maintenance_account = account
             try:
                 self.maintain()
@@ -1002,6 +1019,8 @@ class HistoryStore:
                 self._activated = account
             except HistoryError as error:
                 self.error = str(error)
+                return self.error
+            return None
 
     def purge(self):
         # A logout/switch also discards transient history and pending epochs.

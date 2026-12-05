@@ -34,7 +34,7 @@ Ingress uses Home Assistant authentication. The direct `8000/tcp` port is disabl
 
 Login data, cached device keys, and change history are stored in `/data`. Logging out deletes them all.
 
-Home Assistant backups leave out the saved login and the cached device list. After restoring a backup, log in again with a new QR code. Backups still hold change history, which records key changes, so treat them as sensitive and restrict access to trusted Home Assistant users.
+Home Assistant backups leave out the saved login and the device and network caches. To recover change history after a restore, scan a new QR code and sign in to the same Tuya account. Backups include the encrypted history and its encryption key, so restrict access to trusted Home Assistant users.
 
 ## Documentation
 

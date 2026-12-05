@@ -756,3 +756,57 @@ def test_a_page_load_that_could_not_read_the_journal_tries_again(journal, monkey
     restarted.activate(ACCOUNT)
     restarted.activate(ACCOUNT)
     assert attempts == ["busy", "read"]
+
+
+def test_a_login_check_names_history_it_cannot_tie_to_the_account(journal, tmp_path):
+    store, now = journal
+    cloud(store, [device()], "first")
+    restarted = history.HistoryStore(store.path, store.key_path, clock=lambda: now[0])
+    assert restarted.activate(OTHER, recheck=True) == "account_changed"
+    assert restarted.activate(ACCOUNT, recheck=True) is None
+
+    invalid = history.HistoryStore(store.path, store.key_path, retention_days=0, clock=lambda: now[0])
+    assert invalid.activate(ACCOUNT) is None, "a page load leaves the journal alone"
+    assert invalid.activate(ACCOUNT, recheck=True) == "history_configuration", "never read, so whose is unknown"
+
+    memory = history.HistoryStore(tmp_path / "memory.enc", tmp_path / "memory.key", persist=False,
+                                  clock=lambda: now[0])
+    cloud(memory, [device()], "in memory")
+    assert memory.activate(ACCOUNT, recheck=True) is None
+    assert memory.activate(OTHER, recheck=True) == "account_changed"
+
+
+def test_a_login_check_reads_the_journal_again_after_a_page_load_did(journal):
+    store, now = journal
+    cloud(store, [device()], "first")
+    restarted = history.HistoryStore(store.path, store.key_path, clock=lambda: now[0])
+    assert restarted.activate(ACCOUNT) is None
+    # The files can change while the app runs, when a backup is copied in, say.
+    store.path.write_bytes(b"another journal")
+
+    assert restarted.activate(ACCOUNT) is None, "a page load trusts what it read"
+    assert restarted.activate(ACCOUNT, recheck=True) == "history_invalid"
+
+
+@pytest.mark.parametrize("mode", [{"enabled": False}, {"persist": False}], ids=["off", "in-memory"])
+def test_a_login_check_names_history_files_the_store_does_not_read(journal, mode):
+    store, now = journal
+    cloud(store, [device()], "first")
+    saved = store.path.read_bytes(), store.key_path.read_bytes()
+    unread = history.HistoryStore(store.path, store.key_path, clock=lambda: now[0], **mode)   # deletes them as it starts
+    assert unread.activate(ACCOUNT, recheck=True) is None
+    # They come back while the app runs, when a backup is copied in, say.
+    store.path.write_bytes(saved[0])
+    store.key_path.write_bytes(saved[1])
+
+    assert unread.activate(ACCOUNT) is None, "a page load leaves them alone"
+    assert unread.activate(ACCOUNT, recheck=True) == "account_changed", "never read, so whose is unknown"
+
+
+def test_a_login_check_names_a_key_left_without_its_journal(journal):
+    store, _ = journal
+    cloud(store, [device()], "first")
+    store.path.unlink()
+
+    assert store.activate(ACCOUNT) is None
+    assert store.activate(ACCOUNT, recheck=True) == "account_changed", "the next login starts with a key of its own"
