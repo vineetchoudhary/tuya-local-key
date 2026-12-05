@@ -54,14 +54,16 @@ class LocalTuya:
 
     `fail(kind, device_id)` may return an HTTP status, an API error as
     {"code", "msg"}, or DROP, to fail that request. `kind` is "homes",
-    "devices", "token", or one of the DEVICE_PATHS names.
+    "devices", "token", or one of the DEVICE_PATHS names. A renewed token
+    lasts `renewed_for` seconds.
     """
 
-    def __init__(self, homes, *, rooms=None, delay=0.0, fail=None):
+    def __init__(self, homes, *, rooms=None, delay=0.0, fail=None, renewed_for=7200):
         self.homes = homes
         self.rooms = rooms or {}
         self.delay = delay
         self.fail = fail or (lambda kind, device_id: None)
+        self.renewed_for = renewed_for
         self.requests = []      # (kind, device id or None), in arrival order
         self.most_at_once = 0
         self._active = 0
@@ -99,8 +101,8 @@ class LocalTuya:
         if path == "/v1.0/m/life/ha/home/devices":
             return "devices", None, [dict(record) for record in self.homes[params["homeId"]]]
         if path.startswith("/v1.0/m/token/"):
-            return "token", None, {"expireTime": 7200, "uid": "uid", "accessToken": "renewed-access-token",
-                                   "refreshToken": REFRESH_TOKEN}
+            return "token", None, {"expireTime": self.renewed_for, "uid": "uid",
+                                   "accessToken": "renewed-access-token", "refreshToken": REFRESH_TOKEN}
         for pattern, kind in DEVICE_PATHS:
             match = pattern.match(path)
             if match:

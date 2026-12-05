@@ -1362,7 +1362,7 @@ def _tuya(**kwargs):
 @pytest.fixture()
 def several_at_once(monkeypatch):
     """Each test starts as a new process would, and leaves no decision behind."""
-    monkeypatch.setattr(core, "_one_device_at_a_time", False)
+    monkeypatch.setattr(core, "_one_device_at_a_time_until", 0.0)
 
 
 def _own_details(device):
@@ -1381,7 +1381,7 @@ def test_fetch_asks_about_several_devices_at_once_and_reads_the_same_list(tmp_pa
     with tuya:
         together = core.devices_from_session(local_tuya.session(tuya.endpoint), path)
         seen, most = list(tuya.requests), tuya.most_at_once
-    monkeypatch.setattr(core, "_one_device_at_a_time", True)
+    monkeypatch.setattr(core, "_one_device_at_a_time_until", float("inf"))
     local_tuya, tuya = _tuya(delay=0, rooms=rooms)
     with tuya:
         one_by_one = core.devices_from_session(local_tuya.session(tuya.endpoint), path)
@@ -1435,7 +1435,7 @@ def test_a_token_close_to_expiry_keeps_the_fetch_to_one_device_at_a_time(tmp_pat
 
         assert tuya.most_at_once == 1 and tuya.count("token") == 0
     assert len(devices) == 8 and all(_own_details(device) for device in devices)
-    assert core._one_device_at_a_time is False, "only for this fetch"
+    assert core._one_device_at_a_time_until == 0, "only for this fetch"
 
 
 @pytest.mark.parametrize("refusal", [{"code": "1108", "msg": "too many requests device-3 key-device-3"}, 503])
@@ -1460,8 +1460,14 @@ def test_a_refused_fetch_is_made_again_one_device_at_a_time(tmp_path, several_at
         asked = len(tuya.requests)
         tuya.most_at_once = 0
         core.devices_from_session(session, tmp_path / "session.json")
-        assert tuya.most_at_once == 1, "later fetches do not try again"
+        assert tuya.most_at_once == 1, "fetches soon after do not try again"
         assert len(tuya.requests) - asked == 1 + 2 + 8 * 5
+
+        # An hour on, Tuya may have been busy only that once.
+        core._one_device_at_a_time_until -= core.ONE_AT_A_TIME_SECONDS
+        tuya.most_at_once = 0
+        assert len(core.devices_from_session(session, tmp_path / "session.json")) == 8
+        assert tuya.most_at_once > 1
 
     err = capsys.readouterr().err
     assert "one device at a time" in err
@@ -1478,7 +1484,7 @@ def test_a_fetch_that_fails_one_device_at_a_time_too_reports_that_failure(tmp_pa
             core.devices_from_session(local_tuya.session(tuya.endpoint), tmp_path / "session.json")
 
     assert str(raised.value.error_code) == "1010", "what the app reads to ask for a new login"
-    assert core._one_device_at_a_time is False, "it failed both ways, so the next login starts afresh"
+    assert core._one_device_at_a_time_until == 0, "it failed both ways, so the next login starts afresh"
 
 
 def test_an_unreachable_tuya_is_not_asked_a_second_time(tmp_path, several_at_once):
@@ -1491,7 +1497,7 @@ def test_an_unreachable_tuya_is_not_asked_a_second_time(tmp_path, several_at_onc
 
         assert tuya.count("devices") == 2, "each home listed once"
         assert tuya.count("specifications") <= core.FETCH_WORKERS, "devices not yet asked about are left alone"
-    assert core._one_device_at_a_time is False, "an outage says nothing about what Tuya accepts"
+    assert core._one_device_at_a_time_until == 0, "an outage says nothing about what Tuya accepts"
 
 
 def test_a_room_outage_keeps_the_devices_and_stops_asking_for_rooms(tmp_path, several_at_once):
@@ -1512,6 +1518,56 @@ def test_the_cli_fetch_skips_rooms_and_still_asks_about_several_devices(tmp_path
 
         assert tuya.count("room") == 0 and tuya.most_at_once > 1
     assert devices.device_rooms is None and all(_own_details(device) for device in devices)
+
+
+def test_a_token_renewed_while_several_devices_are_asked_about(tmp_path, several_at_once, monkeypatch):
+    """With the real SDK: every renewed token is already close to expiry, so each request renews again."""
+    monkeypatch.setattr(core, "TOKEN_MARGIN_SECONDS", -3600)   # several at once regardless
+    local_tuya, tuya = _tuya(renewed_for=30)
+    with tuya:
+        session = local_tuya.session(tuya.endpoint, expires_in=30)
+        devices = core.devices_from_session(session, tmp_path / "session.json")
+
+        renewals = tuya.count("token")
+        assert renewals > tuya.count("homes") + tuya.count("devices"), "renewed during the details too"
+        # Each request waited for its own renewal. Beside another's, it would skip it and send the old token.
+        assert renewals == len(tuya.requests) - renewals
+    assert len(devices) == 8 and all(_own_details(device) for device in devices)
+    assert core._one_device_at_a_time_until == 0
+
+
+def test_requests_made_together_wait_for_one_token_renewal():
+    """The SDK guards a renewal with a plain flag, so a request beside it went on with the old token."""
+
+    class Client:   # renews the way the SDK's CustomerApi does
+        token, renewing, renewals = "old", False, 0
+
+        def refresh_access_token_if_need(self):
+            if self.renewing or self.token != "old":
+                return
+            self.renewing = True
+            try:
+                self.refresh_access_token_if_need()   # the renewal's own request checks again
+                time.sleep(0.05)
+                self.token, self.renewals = "renewed", self.renewals + 1
+            finally:
+                self.renewing = False
+
+    client, seen = Client(), []
+    core._renew_one_at_a_time(client)
+
+    def request():
+        client.refresh_access_token_if_need()
+        seen.append(client.token)
+
+    # Daemon threads: a renewal that waits on itself fails here instead of hanging the run.
+    threads = [threading.Thread(target=request, daemon=True) for _ in range(core.FETCH_WORKERS)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert seen == ["renewed"] * core.FETCH_WORKERS and client.renewals == 1
 
 
 def test_each_runs_a_few_at_a_time_in_order_and_stops_starting_after_a_failure():

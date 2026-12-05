@@ -457,9 +457,33 @@ DETAIL_STEPS = ("update_device_specification", "update_device_strategy_info",
 # than this left, a fetch asks about one device at a time, as the SDK does.
 TOKEN_MARGIN_SECONDS = 300
 
-# Set once a fetch fails when it asks about several devices at once and then
-# works one device at a time, so later fetches in this process do not try again.
-_one_device_at_a_time = False
+# After a fetch fails while it asks about several devices at once and then works
+# one device at a time, fetches go one device at a time for this long. A refusal
+# can be passing, such as a busy Tuya, so later fetches try several again.
+ONE_AT_A_TIME_SECONDS = 60 * 60
+
+# Until when fetches go one device at a time (time.time()). 0 when they need not.
+_one_device_at_a_time_until = 0.0
+
+
+def _renew_one_at_a_time(api):
+    """Let one request at a time renew the token on this SDK client.
+
+    The SDK renews inside whichever request first finds the token close to
+    expiry, and guards that with a plain flag: a request made beside it skips
+    the renewal and goes on with the old token. Here it waits, then finds the
+    token renewed. Reentrant, because the renewal's own request checks again.
+    """
+    renew = getattr(api, "refresh_access_token_if_need", None)
+    if renew is None:
+        return
+    lock = threading.RLock()
+
+    def renew_alone():
+        with lock:
+            renew()
+
+    api.refresh_access_token_if_need = renew_alone
 
 
 def _detail_steps(manager):
@@ -469,7 +493,7 @@ def _detail_steps(manager):
     lists a home: for a token close to expiry, and for a client that does not
     have the methods this relies on.
     """
-    if _one_device_at_a_time:
+    if time.time() < _one_device_at_a_time_until:
         return None
     try:
         steps = [getattr(manager.device_repository, name) for name in DETAIL_STEPS]
@@ -578,9 +602,10 @@ def devices_from_session(session, session_path, *, include_rooms=True):
 
     The SDK asks about one device at a time, which is most of the time a fetch
     takes. Here FETCH_WORKERS devices are asked about at once. If that fails
-    for a reason other than the network, the fetch is made again the SDK's way.
+    for a reason other than the network, the fetch is made again the SDK's way,
+    and so are the fetches in the next ONE_AT_A_TIME_SECONDS.
     """
-    global _one_device_at_a_time
+    global _one_device_at_a_time_until
     from requests.exceptions import ConnectionError as RequestsConnectionError, Timeout
 
     manager = build_manager(session, session_path)
@@ -589,6 +614,9 @@ def devices_from_session(session, session_path, *, include_rooms=True):
     manager.user_homes = homes
     steps = _detail_steps(manager)
     workers = FETCH_WORKERS if steps else 1
+    if steps:
+        # A long fetch can still reach the token's renewal with several requests out.
+        _renew_one_at_a_time(manager.customer_api)
     try:
         home_ids = _list_devices(manager, homes, DETAIL_STEPS if steps else ())
         if steps:
@@ -605,7 +633,7 @@ def devices_from_session(session, session_path, *, include_rooms=True):
         workers = 1
         home_ids = _list_devices(manager, homes)
         # It worked this way, so asking about several at once was the difference.
-        _one_device_at_a_time = True
+        _one_device_at_a_time_until = time.time() + ONE_AT_A_TIME_SECONDS
     device_rooms = _device_rooms(manager, workers) if include_rooms else None
     return Devices(manager.device_map.values(), homes=[
         {"id": home.id, "name": home.name} for home in homes],
