@@ -30,7 +30,7 @@ The first run asks for your Smart Life user code, prints a QR code in the termin
 | `--csv PATH` | Also write results to a CSV file. |
 | `--scan TARGETS` | Also find local IPs and protocol versions on your IoT VLAN or subnet, or at device IPs, comma-separated, e.g. `--scan 192.168.2.0/24`. Adds `local_ip`, `protocol_version`, `device22`, and `lan_status` (`ok`, `via_gateway`, or `not_found`). Sub-devices also get `lan_gateway_id`, and `lan_sub_online` when their gateway reports it. A gateway Tuya lists without a key gets `local_key` and `local_key_from`. See [Network Scanning](network-scanning.md). |
 | `--relogin` | Ignore the cached session and scan a new QR code. |
-| `--logout` | Ask Tuya to end the login, delete the cached session, and exit. The session is deleted even when Tuya cannot be reached. |
+| `--logout` | Delete the cached session, ask Tuya to end the login, and exit. The session is deleted first, so it is gone even when Tuya cannot be reached. |
 | `--session PATH` | Use a different session cache file. |
 | `--qr-png PATH` | Where to save the QR code image. Defaults to `tuya-login-qr.png` in the current folder. |
 | `--scheme {tuyaSmart,smartlife}` | QR scheme prefix. Default `smartlife`. |

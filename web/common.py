@@ -9,14 +9,8 @@ import device_preferences
 import tuya_devices as core
 from web import settings, state
 
-SESSION_INVALID_ERROR_CODES = {
-    "1002",  # access_token is null
-    "1010",  # token is expired
-    "1011",  # token invalid
-    "1012",  # token status is invalid
-    "1400",  # token invalid
-    "2029",  # session status is invalid,
-}
+# Whether an SDK error means the login no longer works. The CLI's logout asks too.
+is_session_invalid_error = core.is_session_invalid_error
 
 
 def json_object():
@@ -39,34 +33,6 @@ def session_cache_key(session):
         session.get("endpoint"),
     ])
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
-
-
-def is_session_invalid_error(error):
-    if isinstance(error, KeyError):
-        return True
-
-    code = str(getattr(error, "error_code", ""))
-    if code in SESSION_INVALID_ERROR_CODES:
-        return True
-
-    message = str(getattr(error, "error_message", error)).lower()
-    if "sign invalid" in message or "signature invalid" in message:
-        return code == "-9999999" or "-9999999" in message
-
-    return any(
-        marker in message
-        for marker in (
-            "access_token is null",
-            "invalid token",
-            "token is expired",
-            "token invalid",
-            "token expired",
-            "token status is invalid",
-            "login expired",
-            "session expired",
-            "session status is invalid",
-        )
-    )
 
 
 def preference_account():

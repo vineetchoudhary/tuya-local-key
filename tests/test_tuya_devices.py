@@ -4,6 +4,7 @@ import logging
 import sys
 import stat
 import threading
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -759,6 +760,35 @@ def test_logout_removes_the_session_even_when_tuya_does_not_confirm(tmp_path, mo
     assert "refresh-token-value" not in captured.out + captured.err
 
 
+def test_logout_deletes_the_session_before_asking_tuya(tmp_path, monkeypatch, capsys):
+    session = tmp_path / "session.json"
+    session.write_text(json.dumps({"token_info": {}}), encoding="utf-8")
+
+    def interrupted(saved):
+        assert not session.exists()
+        raise KeyboardInterrupt   # Ctrl-C while Tuya is slow to answer
+
+    monkeypatch.setattr(core, "revoke_session", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        core.main(["--logout", "--session", str(session)])
+
+    assert not session.exists() and "Removed" in capsys.readouterr().out
+
+
+def test_logout_knows_a_login_tuya_already_ended(tmp_path, monkeypatch, capsys):
+    """With the real SDK, as the web app's logout reads it."""
+    import requests
+
+    session = tmp_path / "session.json"
+    session.write_text(json.dumps(dict(REVOKE_SESSION, token_info=_token_info(expired=False))), encoding="utf-8")
+    monkeypatch.setattr(requests.Session, "request", lambda self, method, url, **kwargs: _tuya_reply(EXPIRED_AT_TUYA))
+
+    core.main(["--logout", "--session", str(session)])
+
+    assert "Tuya ended this login." in capsys.readouterr().out
+
+
 def test_logout_reports_missing_cached_session(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(core, "revoke_session", lambda saved: pytest.fail("no login to end"))
 
@@ -779,6 +809,9 @@ class _FakeTuyaClient:
         if self.error:
             raise self.error
         return self.reply
+
+    def get(self, path, params=None):
+        return self.session.request("GET", "https://example.test" + path, params=params, timeout=60)
 
     def post(self, path, params=None, body=None):
         return self.session.request("POST", "https://example.test" + path, json=body, timeout=60)
@@ -887,6 +920,73 @@ def test_revoke_session_offline_never_logs_the_refresh_token(caplog):
     assert "refresh-token-value" not in caplog.text + str(caught.value)
 
 
+def _token_info(expired):
+    """An access token still valid, or one that expired a while ago, as after a few idle hours."""
+    return {"t": 0 if expired else int(time.time() * 1000), "expire_time": 0 if expired else 7200,
+            "uid": "uid", "access_token": "access-token-value", "refresh_token": "refresh-token-value"}
+
+
+def _tuya_reply(body=None, status=200):
+    """A requests response as far as the SDK reads one."""
+    return SimpleNamespace(ok=status < 400, status_code=status, content=b"", json=lambda: body)
+
+
+EXPIRED_AT_TUYA = {"success": False, "code": "1010", "msg": "token is expired"}
+
+
+def test_revoke_session_waits_for_an_unreachable_tuya_once(monkeypatch):
+    """With the real SDK: it tries twice to renew an expired token before it posts."""
+    import requests
+
+    attempts = []
+
+    def unreachable(self, method, url, **kwargs):
+        attempts.append((method, kwargs.get("timeout")))
+        raise requests.exceptions.ConnectTimeout("timed out")
+
+    monkeypatch.setattr(requests.Session, "request", unreachable)
+
+    with pytest.raises(ConnectionError, match="ConnectTimeout"):
+        core.revoke_session(dict(REVOKE_SESSION, token_info=_token_info(expired=True)))
+
+    assert attempts == [("GET", core.REVOKE_TIMEOUT_SECONDS)], "one wait, not one per request"
+
+
+@pytest.mark.parametrize("expired,renewal,ended", [
+    (False, None, True),                                                   # the token in use was refused
+    (True, EXPIRED_AT_TUYA, True),                                         # so was the refresh token
+    (True, 500, False),                                                    # the refresh token may still work
+    (True, {"success": False, "code": "500", "msg": "system error"}, False),
+], ids=["token-in-use", "renewal-refused", "renewal-http-error", "renewal-server-error"])
+def test_revoke_session_counts_a_refused_token_only_when_it_proves_the_login_ended(
+        monkeypatch, expired, renewal, ended):
+    """With the real SDK: Tuya answers the logout itself with "token is expired"."""
+    import requests
+
+    def tuya(self, method, url, **kwargs):
+        if method == "GET":   # the SDK renewing the token
+            return _tuya_reply(status=renewal) if isinstance(renewal, int) else _tuya_reply(renewal)
+        return _tuya_reply(EXPIRED_AT_TUYA)
+
+    monkeypatch.setattr(requests.Session, "request", tuya)
+
+    assert core.revoke_session(dict(REVOKE_SESSION, token_info=_token_info(expired))) is ended
+
+
+def test_revoke_session_counts_a_renewal_tuya_refused_on_either_try(monkeypatch):
+    """With the real SDK: it tries twice to renew, and one refusal of the refresh token is proof."""
+    import requests
+
+    renewals = iter([_tuya_reply(status=500), _tuya_reply(EXPIRED_AT_TUYA)])
+
+    def tuya(self, method, url, **kwargs):
+        return next(renewals) if method == "GET" else _tuya_reply(EXPIRED_AT_TUYA)
+
+    monkeypatch.setattr(requests.Session, "request", tuya)
+
+    assert core.revoke_session(dict(REVOKE_SESSION, token_info=_token_info(expired=True))) is True
+
+
 def test_a_device_fetch_never_logs_the_refresh_token(tmp_path, caplog):
     """With the real SDK: a fetch that has to renew its token while Tuya is out of reach."""
     import socket
@@ -918,6 +1018,10 @@ def test_a_device_fetch_never_logs_the_refresh_token(tmp_path, caplog):
     ("tuya_sharing", 'reply {"localKey": "device-local-key"}', ()),
     ("urllib3.connectionpool", '%s://%s:%s "%s %s %s" %s %s',   # urllib3's request line, at debug level
      ("https", "apigw.example", 443, "GET", "/v1.0/m/token/refresh-token-value?encdata=x", "HTTP/1.1", 200, 10)),
+    ("urllib3.util.retry", "Incremented Retry for (url='%s'): %r",   # a failed request, at debug level
+     ("/v1.0/m/token/refresh-token-value", "Retry(total=0)")),
+    ("urllib3.connection", "Failed to parse headers (url=%s): %s",   # a reply with a broken header, at warning level
+     ("https://apigw.example:443/v1.0/m/token/refresh-token-value", "[MissingHeaderBodySeparatorDefect()]")),
 ])
 def test_log_lines_from_the_sdk_never_carry_tokens_or_keys(logger, message, args):
     log = logging.getLogger(logger)
@@ -927,6 +1031,27 @@ def test_log_lines_from_the_sdk_never_carry_tokens_or_keys(logger, message, args
     written = record.getMessage()
     assert "<redacted>" in written
     assert not any(secret in written for secret in ("refresh-token-value", "access-token-value", "device-local-key"))
+
+
+@pytest.mark.parametrize("render", [repr, json.dumps], ids=["python", "json"])
+@pytest.mark.parametrize("special", ["'", '"', "\\'\"\\"], ids=["apostrophe", "quote", "escapes"])
+def test_sdk_log_filter_redacts_the_entire_quoted_secret(caplog, render, special):
+    secret = f"credential-start{special}credential-end"
+    response = {"localKey": secret, "access_token": secret, "refreshToken": secret, "id": "plug"}
+    with caplog.at_level(logging.DEBUG, logger="tuya_sharing"):
+        logging.getLogger("tuya_sharing").debug("response ret = %s", render(response))
+
+    assert caplog.text.count("<redacted>") == 3
+    assert "plug" in caplog.text
+    assert "credential-start" not in caplog.text and "credential-end" not in caplog.text
+
+
+def test_sdk_http_error_keeps_the_status_without_the_raw_body(caplog):
+    body = json.dumps({"localKey": 'test"quoted', "detail": "raw response text"}).encode()
+
+    logging.getLogger("tuya_sharing").error(f"Response error: code=502, content={body}")
+
+    assert caplog.messages == ["Response error: code=502"]
 
 
 def test_atomic_write_replaces_content_at_owner_only_mode(tmp_path):

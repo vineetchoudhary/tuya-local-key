@@ -57,11 +57,15 @@ REVOKE_TIMEOUT_SECONDS = 5
 # What the SDK and urllib3 can write to the log, and what gives a secret away:
 # the token renewal URL holds the refresh token, and a decrypted reply, logged
 # at debug level, holds tokens and local keys.
-SECRETS_IN_LOGS = (
-    re.compile(r"(/v1\.0/m/token/)[^\s/?'\"]+"),
-    re.compile(r"""(?i)(['"](?:access_?token|refresh_?token|local_?key)['"]\s*:\s*['"])[^'"]*"""),
+REFRESH_TOKEN_IN_LOG = re.compile(r"(/v1\.0/m/token/)[^\s/?'\"]+")
+SECRET_VALUE_IN_LOG = re.compile(
+    r"""(?i)(['"](?:access_?token|refresh_?token|local_?key)['"]\s*:\s*)"""
+    r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"""
 )
-LOGGERS_WITH_SECRETS = ("tuya_sharing", "urllib3.connectionpool")
+SDK_ERROR_BODY_IN_LOG = re.compile(r"^(Response error: code=\d+), content=.*", re.DOTALL)
+# urllib3.util.retry logs each retried URL at debug level, the renewal URL too.
+# urllib3.connection warns about a reply whose headers it cannot parse, with the full URL.
+LOGGERS_WITH_SECRETS = ("tuya_sharing", "urllib3.connectionpool", "urllib3.util.retry", "urllib3.connection")
 
 
 def _redact_secrets(record):
@@ -77,9 +81,10 @@ def _redact_secrets(record):
         # It could not be written anyway, and logging's error report would
         # print its arguments as they are.
         return False
-    redacted = message
-    for pattern in SECRETS_IN_LOGS:
-        redacted = pattern.sub(r"\1<redacted>", redacted)
+    # The SDK formats HTTP error bodies as raw bytes. Keep the status alone.
+    redacted = SDK_ERROR_BODY_IN_LOG.sub(r"\1", message)
+    redacted = SECRET_VALUE_IN_LOG.sub(r'\1"<redacted>"', redacted)
+    redacted = REFRESH_TOKEN_IN_LOG.sub(r"\1<redacted>", redacted)
     if redacted != message:
         record.msg, record.args = redacted, None
     return True
@@ -300,31 +305,95 @@ def build_manager(session, session_path):
     return _manager(session, _SessionSaver(session_path, session))
 
 
+SESSION_INVALID_ERROR_CODES = {
+    "1002",  # access_token is null
+    "1010",  # token is expired
+    "1011",  # token invalid
+    "1012",  # token status is invalid
+    "1400",  # token invalid
+    "2029",  # session status is invalid,
+}
+
+
+def is_session_invalid_error(error):
+    """Whether an SDK error means this login no longer works, so a new QR login is needed."""
+    if isinstance(error, KeyError):
+        return True
+
+    code = str(getattr(error, "error_code", ""))
+    if code in SESSION_INVALID_ERROR_CODES:
+        return True
+
+    message = str(getattr(error, "error_message", error)).lower()
+    if "sign invalid" in message or "signature invalid" in message:
+        return code == "-9999999" or "-9999999" in message
+
+    return any(
+        marker in message
+        for marker in (
+            "access_token is null",
+            "invalid token",
+            "token is expired",
+            "token invalid",
+            "token expired",
+            "token status is invalid",
+            "login expired",
+            "session expired",
+            "session status is invalid",
+        )
+    )
+
+
+def _token_rejected(error):
+    """Tuya's own answer that a token no longer works. An SDK failure, such as
+    a KeyError while it parses a reply, carries no error code and proves nothing."""
+    return getattr(error, "error_code", None) is not None and is_session_invalid_error(error)
+
+
 def revoke_session(session, timeout=REVOKE_TIMEOUT_SECONDS):
     """Ask Tuya to end this login, so its tokens stop working there too.
 
     Deleting the session file only forgets the tokens here. A copy of the file,
     in a backup say, would keep working until Tuya expires it.
 
-    Returns True when Tuya confirmed, and False when it answered without
-    confirming. Raises whatever the SDK or the network raised, so a caller can
-    tell an already expired login from an unreachable Tuya. Callers log out
-    locally whatever happens here.
+    Returns True when Tuya confirmed, or when it rejected the login's token as
+    no longer valid. Returns False when it answered without confirming. A
+    rejection right after a token renewal that failed for another reason reads
+    as False too: it proves only that the old access token expired, and the
+    refresh token may still work. Raises when Tuya could not be reached (a
+    ConnectionError that names only the error's type) or the SDK failed in
+    another way. Callers log out locally whatever happens here.
     """
     # No token listener: a token renewed on the way must not be written back
     # to the session file the caller is deleting.
     manager = _manager(session, None)
     api = manager.customer_api
-    send, post = api.session.request, api.post
-    replies = []
+    send, get, post = api.session.request, api.get, api.post
+    replies, renewals, unreachable = [], [], []
 
     def send_briefly(*args, **kwargs):
+        # The SDK tries twice to renew an expired token before it posts. Once
+        # Tuya is out of reach, later requests fail at once instead of each
+        # waiting out the timeout again.
+        if unreachable:
+            raise ConnectionError(unreachable[0])
         try:
             return send(*args, **dict(kwargs, timeout=timeout))
         except Exception as error:
             # requests puts the URL in its message, the renewal URL holds the
             # refresh token, and the SDK logs that message. Keep the type only.
-            raise ConnectionError(type(error).__name__) from None
+            unreachable.append(type(error).__name__)
+            raise ConnectionError(unreachable[0]) from None
+
+    def renew_and_keep(*args, **kwargs):
+        # A logout makes no other GET: this is the SDK renewing the token, and
+        # it keeps what went wrong to itself.
+        try:
+            renewals.append(get(*args, **kwargs))
+        except Exception as error:
+            renewals.append(error)
+            raise
+        return renewals[-1]
 
     def post_and_keep(*args, **kwargs):
         replies.append(post(*args, **kwargs))
@@ -333,11 +402,20 @@ def revoke_session(session, timeout=REVOKE_TIMEOUT_SECONDS):
     # unload() drops the reply, and the SDK answers an HTTP error with None
     # instead of raising. Wrapping this one client's calls is the only way to
     # bound the wait and to know what Tuya said. If a later SDK stops routing
-    # unload() through them, the result reads as unconfirmed, never as a false
-    # success.
-    api.session.request, api.post = send_briefly, post_and_keep
-    manager.unload()
-    return bool(replies and replies[-1] and replies[-1].get("success"))
+    # the logout through them, the result reads as unconfirmed, never as a
+    # false success. A renewal that stops going through get() would let a
+    # refused token read as ended: the tests with the real SDK fail then.
+    api.session.request, api.get, api.post = send_briefly, renew_and_keep, post_and_keep
+    try:
+        manager.unload()
+    except Exception as error:
+        if not _token_rejected(error):
+            raise
+        # The rejected token ends the login if it was the one in use, or if
+        # Tuya also refused to renew it.
+        return not renewals or any(_token_rejected(renewal) for renewal in renewals)
+    reply = replies[-1] if replies else None
+    return isinstance(reply, dict) and reply.get("success") is True
 
 
 class Devices(list):
@@ -813,7 +891,7 @@ def parse_args(argv=None):
     p.add_argument("--relogin", action="store_true",
                    help="Ignore the cached session and scan a new QR code")
     p.add_argument("--logout", action="store_true",
-                   help="Delete the cached session and exit")
+                   help="Delete the cached session, ask Tuya to end the login, and exit")
     p.add_argument("--json", action="store_true", help="Output raw JSON")
     p.add_argument("--csv", metavar="PATH", help="Also write results to a CSV file")
     p.add_argument("--scan", metavar="TARGETS",
@@ -829,16 +907,15 @@ def main(argv=None):
     if args.logout:
         if os.path.isfile(args.session):
             session = load_session(args.session)
-            ended = False
+            # First, so Ctrl-C while Tuya is slow to answer still logs out here.
+            os.remove(args.session)
+            print(f"Removed {args.session}")
             if session:
                 try:
                     ended = revoke_session(session)
                 except Exception:
-                    # The error text could carry a token. The local logout goes ahead either way.
-                    pass
-            os.remove(args.session)
-            print(f"Removed {args.session}")
-            if session:
+                    # The error text could carry a token.
+                    ended = False
                 print("Tuya ended this login." if ended else
                       "Tuya did not confirm that this login ended. It may stay valid at Tuya until it expires.")
         else:

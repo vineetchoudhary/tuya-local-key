@@ -2347,6 +2347,20 @@ def test_logging_out_says_when_tuya_did_not_confirm(page, restores_session, monk
     assert "Tuya did not confirm that the login ended" in page.locator("#banner").inner_text()
 
 
+def test_logging_out_says_everything_it_could_not_do(page, restores_session, monkeypatch):
+    monkeypatch.setattr(core, "revoke_session", lambda session: False)
+    monkeypatch.setattr(restores_session.history, "purge_history", lambda: "history_delete_failed")
+
+    page.click("#logoutBtn")
+    page.click("#logoutConfirm")
+
+    page.wait_for_selector("#login:not(.hidden)")
+    page.wait_for_selector("#banner:not(.hidden)")
+    notice = page.locator("#banner").inner_text()
+    assert notice.startswith("Logged out of this app.")
+    assert "Saved history could not be deleted" in notice and "Tuya did not confirm that the login ended" in notice
+
+
 def test_log_out_from_the_menu_asks_too(page, running_app):
     page.set_viewport_size({"width": 375, "height": 800})
     page.wait_for_function("!!document.querySelector('#moreMenu #logoutBtn')")

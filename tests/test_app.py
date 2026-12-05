@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from html.parser import HTMLParser
+from unittest.mock import Mock
 from urllib.parse import urljoin
 
 import pytest
@@ -22,6 +23,7 @@ import device_values
 import lan_scan
 import support_report
 import tuya_devices as core
+from tuya_devices import revoke_session as revoke_tuya_session
 from web import caches, common
 
 
@@ -1023,9 +1025,11 @@ def _tuya_answers(outcome):
 
 
 @pytest.mark.parametrize("outcome,revoked", [
+    (True, True),                                  # Tuya ended it, or it had already expired there
     (False, False),                                # Tuya answered without confirming
     (ConnectionError("ConnectTimeout"), False),    # Tuya could not be reached
-    (TokenExpiredError(), True),                   # the login had already expired there
+    # revoke_session tells an expired login apart itself. Whatever it raises is unconfirmed.
+    (TokenExpiredError(), False),
 ])
 def test_logout_reports_whether_the_login_still_works_at_tuya(webapp, monkeypatch, outcome, revoked):
     core.save_session(webapp.settings.SESSION_FILE, {"user_code": "account"})
@@ -1035,6 +1039,30 @@ def test_logout_reports_whether_the_login_still_works_at_tuya(webapp, monkeypatc
 
     assert response.status_code == 200 and response.json == {"ok": True, "revoked": revoked}
     assert not os.path.exists(webapp.settings.SESSION_FILE), "an unreachable Tuya must not block the local logout"
+
+
+@pytest.mark.parametrize("reply,revoked", [
+    ({"success": False}, False),
+    ({"success": "false"}, False),
+    ({"success": False, "code": 1010, "msg": "token is expired"}, True),
+], ids=["missing-error-fields", "invalid-success-type", "expired-at-tuya"])
+def test_logout_interprets_the_real_sdks_reply(webapp, monkeypatch, reply, revoked):
+    import requests
+
+    core.save_session(webapp.settings.SESSION_FILE, {
+        "client_id": "demo", "user_code": "account", "terminal_id": "terminal", "endpoint": "https://example.test",
+        "token_info": {"t": int(time.time() * 1000), "expire_time": 3600,
+                       "access_token": "demo-access", "refresh_token": "demo-refresh"},
+    })
+    send = Mock(return_value=SimpleNamespace(ok=True, json=lambda: reply))
+    monkeypatch.setattr(requests.Session, "request", send)
+    monkeypatch.setattr(core, "revoke_session", revoke_tuya_session)
+
+    response = webapp.app.test_client().post("/api/logout")
+
+    send.assert_called_once()
+    assert response.status_code == 200 and response.json == {"ok": True, "revoked": revoked}
+    assert not os.path.exists(webapp.settings.SESSION_FILE)
 
 
 def test_logout_never_logs_what_the_failed_request_said(webapp, monkeypatch, caplog):

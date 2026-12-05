@@ -103,10 +103,9 @@ def login_poll():
 def _end_tuya_login(session):
     """True when this login no longer works at Tuya: ended now, or already expired there."""
     try:
+        # It tells an already expired login from one Tuya did not answer for.
         return core.revoke_session(session)
     except Exception as error:
-        if common.is_session_invalid_error(error):
-            return True
         # The type only: a message could carry the refresh token in a URL.
         log.warning("Tuya did not confirm the logout: %s", type(error).__name__)
         return False

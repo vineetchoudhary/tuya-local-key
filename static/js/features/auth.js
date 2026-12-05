@@ -34,8 +34,11 @@ async function logOut() {
   const { ok, body } = await api("/api/logout", { method: "POST" });
   if (!ok) { refreshStatus(""); await loadDevices(); banner("Could not log out. Try again."); return; }
   appState.deviceData = []; resetLan(); $("usercode").value = ""; $("filter").value = ""; appState.filterText = ""; refreshStatus(""); stopCacheStatusTimer(); show("login");
-  if (body.history_error) banner("Logged out, but saved history could not be deleted. Check that the app can write to its data directory.");
-  else if (body.revoked === false) banner("Logged out of this app. Tuya did not confirm that the login ended on its side, so it may stay valid there until it expires.");
+  // Both can go wrong in one logout, and the banner holds one message.
+  const problems = [];
+  if (body.history_error) problems.push("Saved history could not be deleted. Check that the app can write to its data directory.");
+  if (body.revoked === false) problems.push("Tuya did not confirm that the login ended on its side, so it may stay valid there until it expires.");
+  if (problems.length) banner(["Logged out of this app.", ...problems].join(" "));
 }
 
 let initialized = false;
