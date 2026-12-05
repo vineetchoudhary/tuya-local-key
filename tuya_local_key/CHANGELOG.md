@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.3
+- Device lists load faster. Details for several devices are now fetched at once.
+- Log out now also ends the login at Tuya, so a copy of the saved login stops working.
+- Added Home Assistant **Watchdog** support to restart the app automatically if it stops.
+- Tokens and local keys are now kept out of the log lines written by the Tuya SDK.
+- The app's files are now cached by the browser, so pages open faster.
+- Home Assistant backups now leave out the saved login, the device and network caches, and their key. Change history stays in backups and comes back when you log in to the same account after a restore.
+- Updated TinyTuya to 1.21.2 from 1.21.1.
+- **Full Changelog**: https://github.com/vineetchoudhary/tuya-local-key/compare/v4.2...v4.3
+
+If you find this app helpful, [⭐ the repo](https://github.com/vineetchoudhary/tuya-local-key) to help other people discover it.
+
 ## 4.2
 - Added **Change history** in the device options to see when a device's local key, IP, protocol, name, room, or gateway changed.
 - History is encrypted, never stores local keys, and is kept for 90 days. Change this with `HISTORY_RETENTION_DAYS`, or turn it off and delete it with `CHANGE_HISTORY=off`.

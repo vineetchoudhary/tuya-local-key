@@ -104,7 +104,7 @@ select_python() {
   if [[ -n "$PYTHON_BIN" ]]; then
     require_command "$PYTHON_BIN"
     if ! supports_python "$PYTHON_BIN"; then
-      printf 'Python 3.10 or newer is required by TinyTuya 1.21.1. PYTHON_BIN=%s is not compatible.\n' "$PYTHON_BIN" >&2
+      printf 'Python 3.10 or newer is required by TinyTuya 1.21.2. PYTHON_BIN=%s is not compatible.\n' "$PYTHON_BIN" >&2
       exit 1
     fi
     return
@@ -116,7 +116,7 @@ select_python() {
       return
     fi
   done
-  printf 'Python 3.10 or newer is required by TinyTuya 1.21.1. Install it and rerun with PYTHON_BIN=python3.12 ./tests/test.sh.\n' >&2
+  printf 'Python 3.10 or newer is required by TinyTuya 1.21.2. Install it and rerun with PYTHON_BIN=python3.12 ./tests/test.sh.\n' >&2
   exit 1
 }
 
