@@ -5,14 +5,16 @@
 # Python / local env
 .venv/
 .venv-test/
-__pycache__/
-*.pyc
+# **/ for every folder: a pattern without it matches only at the top, so
+# web/__pycache__ would reach the image.
+**/__pycache__/
+**/*.pyc
 *.egg-info/
 build/
 dist/
 
 # macOS
-.DS_Store
+**/.DS_Store
 
 # Dev-only files (not needed in the image)
 README.md

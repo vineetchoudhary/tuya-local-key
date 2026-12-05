@@ -119,9 +119,13 @@ jobs:
             python /tools/update_dependencies.py verify $UPDATES
           docker run --rm "$IMAGE" python -c "import app, lan_scan; lan_scan.require_scanner()"
           docker run -d --name smoke -p 127.0.0.1:8000:8000 "$IMAGE"
-          trap 'docker rm -f smoke > /dev/null' EXIT
-          if ! curl -fsS --retry 15 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8000/; then
-            docker logs smoke
+          trap 'docker rm -fv smoke > /dev/null' EXIT
+          # Docker can accept and reset the connection before Waitress is listening.
+          if ! curl -fsS --retry 15 --retry-all-errors --retry-delay 1 \
+            --connect-timeout 2 --max-time 5 --retry-max-time 30 \
+            -o /dev/null http://127.0.0.1:8000/; then
+            docker inspect --format '{{json .State}}' smoke || true
+            docker logs smoke || true
             exit 1
           fi
           echo "The image starts and serves the page."

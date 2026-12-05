@@ -56,6 +56,14 @@ def test_backups_leave_out_the_login_and_device_keys_but_keep_history():
         "change-history.enc", "history.key", "device-preferences.json", "options.json"))
 
 
+def test_docker_build_leaves_out_python_caches_in_every_folder():
+    ignored = set((ROOT / ".dockerignore").read_text().splitlines())
+
+    # Without **/, Docker matches a pattern at the top of the context only.
+    assert {"**/__pycache__/", "**/*.pyc", "**/.DS_Store"} <= ignored
+    assert not {"__pycache__/", "*.pyc", ".DS_Store"} & ignored
+
+
 def test_release_version_is_consistent_across_metadata():
     """config.yaml, the changelog, and the Python package must move together."""
     config = yaml.safe_load((ROOT / "tuya_local_key" / "config.yaml").read_text())
