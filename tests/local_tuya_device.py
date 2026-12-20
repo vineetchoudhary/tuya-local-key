@@ -66,6 +66,9 @@ class LocalDevice:
                  silent=False, resets=False, answers_wrong_key=None):
         if version not in VERSIONS:
             raise ValueError(f"version {version!r}: the stand-in speaks {', '.join(VERSIONS)}")
+        for name, value in (("key", key), ("answers_wrong_key", answers_wrong_key)):
+            if value is not None and len(value.encode("latin1")) != 16:
+                raise ValueError(f"{name}: a local key is 16 characters")
         self.version = version
         self.key = key.encode("latin1")
         self.dev_id = dev_id

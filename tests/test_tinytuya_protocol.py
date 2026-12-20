@@ -25,7 +25,8 @@ import tinytuya  # noqa: E402,F401
 
 KEY = "0123456789abcdef"
 OTHER_KEY = "fedcba9876543210"
-VERSIONS = ("3.3", "3.4", "3.5")
+# The versions that encrypt a status request. 3.1 sends it in the clear.
+ENCRYPTED = ("3.3", "3.4", "3.5")
 # How long the client waits, in tests that end with it waiting in vain:
 NOTHING_COMES = 0.2         # the device never answers
 AFTER_THE_LAST_REPLY = 1.0  # the device answers first, and that answer has to arrive in time
@@ -100,7 +101,7 @@ def outcome_of(outcome):
 # --------------------------------------------------------------------------- #
 # probe
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", ENCRYPTED)
 def test_a_probe_with_the_right_key_matches(device, version):
     device(version)
 
@@ -108,7 +109,7 @@ def test_a_probe_with_the_right_key_matches(device, version):
         "match": True, "device22": False, "error": None, "dev_id": None, "plaintext": False}
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", ENCRYPTED)
 def test_a_probe_with_another_devices_key_is_a_key_mismatch(device, version):
     local = device(version)
 
@@ -146,7 +147,7 @@ def test_a_device_answering_another_keys_handshake_is_no_match(device, version):
     assert outcome_of(lan_scan.probe("dev", ADDRESS, OTHER_KEY, version)) == (False, "key")
 
 
-@pytest.mark.parametrize("version, asked_at", [(v, a) for v in VERSIONS for a in VERSIONS if v != a])
+@pytest.mark.parametrize("version, asked_at", [(v, a) for v in ENCRYPTED for a in ENCRYPTED if v != a])
 def test_a_probe_at_another_version_is_no_match(device, version, asked_at):
     device(version)
 
@@ -184,7 +185,7 @@ def test_a_device22_device_is_asked_again_its_own_way(device):
     assert [cmd for cmd, _ in local.requests] == [DP_QUERY, CONTROL_NEW]
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", ENCRYPTED)
 def test_a_gateway_asked_without_a_cid_still_proves_its_key(device, version):
     device(version, answer=gateway())
 
@@ -193,7 +194,7 @@ def test_a_gateway_asked_without_a_cid_still_proves_its_key(device, version):
     assert (outcome["match"], outcome["device22"], outcome["error"]) == (True, False, None)
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", ENCRYPTED)
 def test_probes_at_the_same_time_keep_their_keys_apart(device, version):
     device(version)
     keys = [KEY, OTHER_KEY] * (lan_scan.PROBE_WORKERS // 2)
@@ -207,7 +208,7 @@ def test_probes_at_the_same_time_keep_their_keys_apart(device, version):
 # --------------------------------------------------------------------------- #
 # subdevice_states
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", ENCRYPTED)
 def test_a_gateways_report_is_read_across_messages(device, version):
     local = device(version, answer=gateway(
         {"online": ["node-a"], "offline": []},
@@ -221,7 +222,7 @@ def test_a_gateways_report_is_read_across_messages(device, version):
     assert local.connections == 1, "the rest of the report comes on the connection that asked"
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", ENCRYPTED)
 def test_a_gateway_that_stops_reporting_ends_the_report(device, monkeypatch, version):
     monkeypatch.setattr(lan_scan, "PROBE_TIMEOUT_SECONDS", AFTER_THE_LAST_REPLY)
     device(version, answer=gateway({"online": ["node-a"], "offline": []}))
@@ -232,7 +233,7 @@ def test_a_gateway_that_stops_reporting_ends_the_report(device, monkeypatch, ver
 # --------------------------------------------------------------------------- #
 # device_values.read
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("version", ("3.1",) + VERSIONS)
+@pytest.mark.parametrize("version", ("3.1",) + ENCRYPTED)
 def test_reading_a_devices_values(device, version):
     device(version, dev_id="dev", dps={"1": True, "2": 7})
 
@@ -259,7 +260,7 @@ def test_reading_a_device22_device_asks_for_its_known_data_points(device, saved_
         (CONTROL_NEW, {"1": None, "2": None})]
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", ENCRYPTED)
 def test_reading_with_another_devices_key_is_a_key_or_protocol_error(device, version):
     device(version)
 
@@ -281,7 +282,7 @@ def test_reading_an_address_with_nothing_listening_is_a_failed_connection(monkey
     assert device_values.read(read_context("3.3")) == {"status": "connection_failed"}
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", ENCRYPTED)
 def test_reading_a_sub_device_passes_over_another_sub_devices_update(device, version):
     def answer(cmd, request):
         if requested_cid(request) != "node-a":
@@ -295,7 +296,7 @@ def test_reading_a_sub_device_passes_over_another_sub_devices_update(device, ver
     assert (result["status"], result["dps"]) == ("ok", {"1": True, "2": 7})
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", ENCRYPTED)
 def test_a_gateway_answering_for_itself_gives_no_sub_device_values(device, monkeypatch, version):
     monkeypatch.setattr(lan_scan, "PROBE_TIMEOUT_SECONDS", AFTER_THE_LAST_REPLY)
     device(version, answer=lambda cmd, request: [(cmd, {"dps": {"1": "gateway value"}})])
@@ -307,7 +308,7 @@ def test_a_gateway_answering_for_itself_gives_no_sub_device_values(device, monke
 # scan
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("resets", [False, True], ids=["closes", "resets"])
-@pytest.mark.parametrize("version", ("3.1",) + VERSIONS)
+@pytest.mark.parametrize("version", ("3.1",) + ENCRYPTED)
 def test_a_scan_finds_a_device_among_other_keys_and_learns_its_version(device, version, resets):
     device(version, dev_id="dev-3", resets=resets)
     devices = [{"id": f"dev-{i}", "name": f"Device {i}", "category": "cz",
@@ -321,7 +322,7 @@ def test_a_scan_finds_a_device_among_other_keys_and_learns_its_version(device, v
     }
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", ENCRYPTED)
 def test_a_scan_reaches_a_keyless_gateway_through_its_sub_devices_key(device, version):
     device(version, answer=gateway({"online": ["node-a"], "offline": ["node-b"]}))
     devices = [
