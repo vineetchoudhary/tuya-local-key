@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.4
+- Updated TinyTuya to 1.22.0 from 1.21.2.
+- **Full Changelog**: https://github.com/vineetchoudhary/tuya-local-key/compare/v4.3...v4.4
+
+If you find this app helpful, please [⭐ the repo](https://github.com/vineetchoudhary/tuya-local-key) to help other people discover it. Thank you!
+
 ## 4.3
 - Device lists load faster. Details for several devices are now fetched at once.
 - Log out now also ends the login at Tuya, so a copy of the saved login stops working.
