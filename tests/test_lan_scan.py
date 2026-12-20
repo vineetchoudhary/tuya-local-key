@@ -264,6 +264,7 @@ def test_probe_devices_use_short_timeouts_and_one_retry(monkeypatch):
     lan_scan._new_device("id", "10.0.0.1", "k" * 16, "3.4")
 
     assert built["address"] == "10.0.0.1"
+    assert built["port"] == lan_scan.PORT, "the port the sweep found open"
     assert built["version"] == 3.4
     assert built["connection_retry_limit"] == 1
     assert built["connection_retry_delay"] == 0

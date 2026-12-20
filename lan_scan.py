@@ -256,7 +256,7 @@ def _new_device(dev_id, ip, key, version):
     tinytuya = _load_tinytuya()
     _quiet_tinytuya()
     return tinytuya.Device(
-        dev_id, address=ip, local_key=key, version=float(version),
+        dev_id, address=ip, local_key=key, version=float(version), port=PORT,
         connection_timeout=PROBE_TIMEOUT_SECONDS,
         connection_retry_limit=1, connection_retry_delay=0,
     )
