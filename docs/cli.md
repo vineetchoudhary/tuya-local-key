@@ -2,9 +2,11 @@
 
 Requires Python 3.10 or newer. If `python3` is older, select another one with `PYTHON=python3.12 ./setup.sh`.
 
-Set up the local environment:
+Get the source and set up the local environment:
 
 ```bash
+git clone https://github.com/vineetchoudhary/tuya-local-key.git
+cd tuya-local-key
 ./setup.sh
 ```
 

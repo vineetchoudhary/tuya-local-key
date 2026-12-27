@@ -4,7 +4,7 @@ Developer scripts. Nothing here is copied into the Docker image or needed at run
 
 ## Screenshots
 
-`screenshots.py` regenerates the images in the [README preview](../README.md) and the [screenshot gallery](../docs/screenshots.md). It runs the real app against the fake account in `demo_fleet.py` (with a stubbed network scan), drives it with Playwright, and writes a light and a dark PNG per shot into `docs/screenshots/`.
+`screenshots.py` regenerates the images in the [README preview](../README.md) and the [screenshot gallery](../docs/screenshots.md). Some of them are also in the guides. It runs the real app against the fake account in `demo_fleet.py` (with a stubbed network scan), drives it with Playwright, and writes a light and a dark PNG per shot into `docs/screenshots/`.
 
 ```bash
 python -m pip install -r requirements-dev.txt
@@ -48,6 +48,23 @@ python tools/screenshots.py setup-tuya-local setup-localtuya setup-tinytuya loca
 | `filter` | `filter-{light,dark}.png` | [Search](../docs/screenshots.md#search) |
 
 Device panel previews are cropped to the panel so their contents remain readable. Their height adapts to the content, and Raw JSON keeps a scrollable viewport. Local network runs a demo scan, and the wizard result runs a demo check. Current values uses a simulated local reply, and the support report preview exercises the real download with the fake account. Change history records two demo refreshes and two demo scans at fixed times.
+
+## Documentation Site
+
+[tuya-local-key.dioss.org](https://tuya-local-key.dioss.org/) is built from `docs/` with [MkDocs](https://www.mkdocs.org) and the Material theme. Its setup is in `mkdocs.yml`. To see it while writing, run this in the repository, then open `http://localhost:8010`:
+
+```bash
+docker run --rm -it -p 8010:8000 -v "$PWD:/docs" squidfunk/mkdocs-material:9.8.3
+```
+
+The pages are also read on GitHub, so write them in plain Markdown, without front matter. Only `docs/index.md`, the first page, is made for the site alone. `mkdocs_hooks.py` does the rest while building:
+
+- It gives each page its title and description for search engines. Add a new page there, and to `nav` in `mkdocs.yml`.
+- It makes the screenshots follow the site's light and dark switch. In a guide, a narrow one goes beside the text, and several without an empty line between them make a row.
+- It points links to files outside `docs/` at GitHub.
+- It turns `tuya_local_key/CHANGELOG.md` into the **What's new** page.
+
+A push to `main` that changes the site publishes it. A pull request only builds it, and fails when a link or picture leads nowhere.
 
 ## Dependency Updates
 

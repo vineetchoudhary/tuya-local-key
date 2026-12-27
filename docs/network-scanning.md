@@ -4,6 +4,12 @@ Local integrations need a device's local IP, protocol version, and local key. A 
 
 Choose **Scan network**, enter your IoT VLAN or subnet, such as `192.168.2.0/24`, or device IPs, and choose **Start scan**. Separate entries with commas. Only private IPv4 addresses are accepted, up to 1,024 in total. A typical /24 scan takes about 30 seconds. Large device lists can take a few minutes.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/scan-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/scan-light.png">
+  <img alt="Network scan summary above the scan box, with the Protocol column and LAN status badges filled in" src="screenshots/scan-light.png">
+</picture>
+
 Scans run only when you start one, and their results are saved. **Refresh** fetches device details from Tuya without scanning.
 
 If a device is missed, open its **Local network** page and check the IP from your router's client list. Use **Recheck connection** to test a known connection.
@@ -15,6 +21,22 @@ Open a device's **Local network > Fix connection** for guided troubleshooting:
 1. Review the saved details.
 2. Enter the device's local IP and test it, or scan to find the address.
 3. Follow the suggested recovery step or open the setup values after a successful check.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/fix-connection-details-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/fix-connection-details-light.png">
+  <img alt="Fix connection wizard reviewing saved device details" src="screenshots/fix-connection-details-light.png" width="250">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/fix-connection-test-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/fix-connection-test-light.png">
+  <img alt="Fix connection wizard with the local IP field and full-width test button" src="screenshots/fix-connection-test-light.png" width="250">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/fix-connection-result-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/fix-connection-result-light.png">
+  <img alt="Successful connection test and suggested next steps" src="screenshots/fix-connection-result-light.png" width="250">
+</picture>
 
 Use **Back** or Escape to return to the previous step. Changes to your local integration must be made in that integration.
 

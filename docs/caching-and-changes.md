@@ -31,6 +31,12 @@ The summary above the table shows changes since the previous fetch or scan:
 - A refresh shows changed keys, renamed devices, and devices added or removed.
 - A network scan shows changed IPs, protocol versions, and keys that are no longer accepted.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/changes-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/changes-light.png">
+  <img alt="Change summary above the device table naming a rotated local key, an added device, a removed device, and a renamed device, with the matching rows badged" src="screenshots/changes-light.png">
+</picture>
+
 Select a device in the summary to view its details. If a key or connection setting changed, copy the new value into your local integration. Search for `key changed` to find affected rows.
 
 The first fetch has no comparison. Excluding or restoring devices is not a change. Key values are never shown in the summary.
@@ -38,6 +44,12 @@ The first fetch has no comparison. Excluding or restoring devices is not a chang
 ## Change History
 
 Open **Change history** in a device's options to see the changes recorded for that device and its gateway. In a change notice, a removed device's name opens its history.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/change-history-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/change-history-light.png">
+  <img alt="Change history for a device with change, source and date filters, a local IP change from a scan, and a local key change from a refresh" src="screenshots/change-history-light.png" width="300">
+</picture>
 
 History records changes found by device refreshes from Tuya and by network scans or checks:
 

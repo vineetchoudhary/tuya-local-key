@@ -6,17 +6,35 @@ Log in with your Smart Life account using a QR code.
 
 In Smart Life, go to **Me > Settings > Account and Security > User Code**.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/login-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/login-light.png">
+  <img alt="Login screen" src="screenshots/login-light.png" width="900">
+</picture>
+
 ## Scanning the QR Code
 
 In Smart Life, tap **+ > Scan**, scan the QR code, and confirm login. The confirmation may say "Home Assistant" because this tool uses Home Assistant's Tuya app registration.
 
 If the QR code expires, start the login again.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/qr-login-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/qr-login-light.png">
+  <img alt="QR login screen" src="screenshots/qr-login-light.png" width="900">
+</picture>
+
 ## Web Login Flow
 
 1. Enter your Smart Life user code.
 2. Scan the QR code and confirm login in Smart Life.
 3. Select a device to view its details or copy its local integration settings.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/header-devices-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/header-devices-light.png">
+  <img alt="Device list with the local key, protocol version and network status of each device" src="screenshots/header-devices-light.png">
+</picture>
 
 The saved device list is reused for up to 3 days. Use **Refresh** to fetch it from Tuya sooner. See [Caching and Changes](caching-and-changes.md).
 
@@ -31,6 +49,12 @@ Use **Filter** to narrow the list. Filters combine with search. **Clear all** re
 
 Use **Refresh** after changing homes or rooms in Smart Life.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/filter-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/filter-light.png">
+  <img alt="Device table filtered by a search for plug" src="screenshots/filter-light.png">
+</picture>
+
 ## Excluding Devices
 
 1. Open **Filter > Select devices**.
@@ -44,6 +68,12 @@ CSV export follows the current view, filters, search, and sort order.
 ## Device Details
 
 Select a device to open its options:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/details-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/details-light.png">
+  <img alt="Device panel options list with setup, local network, current values, change history, device information, raw JSON and support report download" src="screenshots/details-light.png" width="300">
+</picture>
 
 | Option | Purpose |
 |---|---|
@@ -62,6 +92,22 @@ Web timestamps use your timezone. CSV exports and the CLI use UTC.
 ### Set up a local integration
 
 Open **Set up in…**, choose your integration, and copy the settings into it. If the local IP or protocol is missing, use **Local network** to find them. For connection problems, use [Fix connection](network-scanning.md#fix-connection).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/setup-tuya-local-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/setup-tuya-local-light.png">
+  <img alt="Tuya-local setup page with IP address, device ID, local key and protocol version" src="screenshots/setup-tuya-local-light.png" width="250">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/setup-localtuya-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/setup-localtuya-light.png">
+  <img alt="Localtuya setup page with edition selection and copyable device values" src="screenshots/setup-localtuya-light.png" width="250">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/setup-tinytuya-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/setup-tinytuya-light.png">
+  <img alt="Tinytuya setup page with connection values and a copyable Python snippet" src="screenshots/setup-tinytuya-light.png" width="250">
+</picture>
 
 ### Download a Support Report
 
@@ -82,6 +128,12 @@ Open **Current values > Read from device** to compare the saved cloud snapshot w
 Local reads use the saved IP, protocol, and key. If these are missing, open **Local network** first. Sub-devices also need an identified gateway and a Node ID.
 
 Reads are manual and do not change device settings. **Read again** takes another snapshot. Local readings are cleared when you refresh the device list, reload the page, or log out.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/current-values-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/current-values-light.png">
+  <img alt="Current values comparing saved cloud values with a local device reply, followed by value definitions" src="screenshots/current-values-light.png" width="300">
+</picture>
 
 ### Browse Change History
 

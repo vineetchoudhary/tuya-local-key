@@ -1,0 +1,19 @@
+// A click on a picture that's shown smaller than it is shows it large. Another click, or Esc, closes it.
+document.addEventListener("click", event => {
+  const picture = event.target.closest?.("figure img");
+  if (!picture || picture.closest("a") || picture.naturalWidth <= picture.clientWidth) return;
+  const box = document.createElement("dialog"), large = document.createElement("img");
+  // Where fitting it into the window wouldn't make it larger, it's shown in full size, to scroll in: wide ones on a phone, and long ones.
+  const fitted = picture.naturalWidth * Math.min(1, innerWidth * .94 / picture.naturalWidth, innerHeight * .92 / picture.naturalHeight);
+  const place = picture.getBoundingClientRect();
+  box.className = fitted > picture.clientWidth * 1.1 ? "large" : "large whole";
+  box.setAttribute("aria-label", picture.alt || "Picture");
+  Object.assign(large, {src: picture.currentSrc || picture.src, alt: picture.alt});
+  box.append(large);
+  box.addEventListener("click", () => box.close());
+  box.addEventListener("close", () => box.remove());
+  document.body.append(box);
+  box.showModal();
+  // what was clicked is in the middle
+  large.decode().then(() => box.scrollTo((event.clientX - place.left) / place.width * box.scrollWidth - innerWidth / 2, (event.clientY - place.top) / place.height * box.scrollHeight - innerHeight / 2)).catch(() => {});
+});

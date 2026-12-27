@@ -1,0 +1,119 @@
+# The documentation as a website: https://tuya-local-key.dioss.org/. tools/README.md says how to look at it while writing.
+# The pages in docs/ are also read on GitHub, so they stay plain Markdown. tools/mkdocs_hooks.py does the rest while building.
+site_name: Tuya Local Key
+site_url: https://tuya-local-key.dioss.org/
+site_description: Get the local keys of your Smart Life and Tuya devices with a QR-code login. No Tuya developer account is needed.
+repo_url: https://github.com/vineetchoudhary/tuya-local-key
+repo_name: GitHub
+edit_uri: edit/main/docs/
+copyright: A community project. It isn't made or supported by Tuya. Free, under the <a href="https://github.com/vineetchoudhary/tuya-local-key/blob/main/LICENSE">Apache License 2.0</a>.
+
+nav:
+  - Home: index.md
+  - Get started:
+      - Installation: installation.md
+      - Using the app: usage.md
+      - CLI: cli.md
+  - Guides:
+      - Network scanning: network-scanning.md
+      - Caching and changes: caching-and-changes.md
+      - Configuration: configuration.md
+      - Troubleshooting: troubleshooting.md
+  - Screenshots: screenshots.md
+  - Project:
+      - What's new: changelog.md        # made from tuya_local_key/CHANGELOG.md
+      - Frontend structure: frontend-structure.md
+  - Sponsor on GitHub: https://github.com/sponsors/vineetchoudhary      # these two are buttons, at the right end of the tabs
+  - Buy me a coffee: https://buymeacoffee.com/vineetchoudhary
+
+theme:
+  name: material
+  custom_dir: docs/overrides
+  logo: images/icon.png                 # tuya_local_key/icon.png
+  favicon: images/icon.png
+  font:
+    text: Inter
+    code: JetBrains Mono
+  icon:
+    repo: fontawesome/brands/github
+    edit: material/pencil-outline
+  palette:
+    - media: "(prefers-color-scheme)"
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-auto
+        name: As the system is. Switch to light
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/white-balance-sunny
+        name: Light. Switch to dark
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Dark. Switch to what the system is
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.top
+    - navigation.tracking
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+extra:
+  generator: false      # no "Made with Material for MkDocs"
+  social:
+    - icon: simple/githubsponsors
+      link: https://github.com/sponsors/vineetchoudhary
+      name: Sponsor on GitHub
+    - icon: simple/buymeacoffee
+      link: https://buymeacoffee.com/vineetchoudhary
+      name: Buy me a coffee
+
+hooks:
+  - tools/mkdocs_hooks.py
+watch:
+  - tuya_local_key/CHANGELOG.md
+
+plugins:
+  - search
+  - privacy:            # what the theme loads from elsewhere, such as its fonts, comes along
+      assets_exclude:
+        - unpkg.com/mermaid@11/*        # 3 MB, for diagrams that no page here has; it's only loaded for those
+
+# The first page needs these. The others have to read well on GitHub too, so "!!!" and "===" are left out on purpose.
+markdown_extensions:
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+extra_css:
+  - stylesheets/site.css
+extra_javascript:
+  - javascripts/site.js
+
+exclude_docs: |
+  overrides/
+  requirements.txt
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn

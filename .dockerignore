@@ -23,6 +23,9 @@ docker-compose.yml
 .gitignore
 .dockerignore
 docs/
+mkdocs.yml
+site/
+.cache/
 tests/
 tools/
 test-results/

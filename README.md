@@ -68,6 +68,8 @@ Follow the QR login prompts. See the [CLI guide](docs/cli.md) for options.
 
 ## Documentation
 
+Read it as a website at [tuya-local-key.dioss.org](https://tuya-local-key.dioss.org/), or here:
+
 - [Installation](docs/installation.md): Home Assistant, Docker, Docker Compose, and source setup.
 - [Using the app](docs/usage.md): QR login, filters, device details, local integrations, and Bluetooth devices.
 - [Network scanning](docs/network-scanning.md): Local IPs, protocol versions, VLANs, gateways, and scan statuses.

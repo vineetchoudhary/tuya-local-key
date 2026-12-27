@@ -11,3 +11,9 @@
 - **Could not reach Tuya** with the list still shown: that is the saved snapshot. Try **Refresh** again.
 - Change history asks you to check its configuration: set `CHANGE_HISTORY` to `on` or `off` and `HISTORY_RETENTION_DAYS` from 1 to 3,650, and keep the history files apart from the other data files. Saved history is kept until then.
 - Reporting a device issue: attach a [support report](usage.md#download-a-support-report) to your bug report.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/local-network-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/local-network-light.png">
+  <img alt="Local network page showing a checked connection, local IP, protocol version and recheck action" src="screenshots/local-network-light.png" width="300">
+</picture>
