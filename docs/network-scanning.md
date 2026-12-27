@@ -25,17 +25,17 @@ Open a device's **Local network > Fix connection** for guided troubleshooting:
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/fix-connection-details-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="screenshots/fix-connection-details-light.png">
-  <img alt="Fix connection wizard reviewing saved device details" src="screenshots/fix-connection-details-light.png" width="250">
+  <img alt="Fix connection wizard reviewing saved device details" src="screenshots/fix-connection-details-light.png" width="250" align="top">
 </picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/fix-connection-test-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="screenshots/fix-connection-test-light.png">
-  <img alt="Fix connection wizard with the local IP field and full-width test button" src="screenshots/fix-connection-test-light.png" width="250">
+  <img alt="Fix connection wizard with the local IP field and full-width test button" src="screenshots/fix-connection-test-light.png" width="250" align="top">
 </picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/fix-connection-result-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="screenshots/fix-connection-result-light.png">
-  <img alt="Successful connection test and suggested next steps" src="screenshots/fix-connection-result-light.png" width="250">
+  <img alt="Successful connection test and suggested next steps" src="screenshots/fix-connection-result-light.png" width="250" align="top">
 </picture>
 
 Use **Back** or Escape to return to the previous step. Changes to your local integration must be made in that integration.

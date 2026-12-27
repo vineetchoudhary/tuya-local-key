@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Describe the problem and include a support report when one is available.
-        For help getting started, see the [troubleshooting guide](https://github.com/vineetchoudhary/tuya-local-key/blob/main/docs/troubleshooting.md).
+        For help getting started, see the [troubleshooting guide](https://tuya-local-key.dioss.org/troubleshooting/).
   - type: textarea
     id: problem
     attributes:

@@ -38,11 +38,11 @@ Home Assistant backups leave out the saved login and the device and network cach
 
 ## Documentation
 
-Detailed guides are in the [docs folder](https://github.com/vineetchoudhary/tuya-local-key/tree/main/docs):
+Detailed guides are on the [documentation website](https://tuya-local-key.dioss.org/):
 
-- [Device details, local integrations, and Bluetooth](https://github.com/vineetchoudhary/tuya-local-key/blob/main/docs/usage.md)
-- [Network scanning, VLANs, gateways, and scan statuses](https://github.com/vineetchoudhary/tuya-local-key/blob/main/docs/network-scanning.md)
-- [Caching, change detection, and change history](https://github.com/vineetchoudhary/tuya-local-key/blob/main/docs/caching-and-changes.md)
-- [Configuration and security](https://github.com/vineetchoudhary/tuya-local-key/blob/main/docs/configuration.md)
-- [Troubleshooting](https://github.com/vineetchoudhary/tuya-local-key/blob/main/docs/troubleshooting.md)
-- [Screenshots](https://github.com/vineetchoudhary/tuya-local-key/blob/main/docs/screenshots.md)
+- [Device details, local integrations, and Bluetooth](https://tuya-local-key.dioss.org/usage/)
+- [Network scanning, VLANs, gateways, and scan statuses](https://tuya-local-key.dioss.org/network-scanning/)
+- [Caching, change detection, and change history](https://tuya-local-key.dioss.org/caching-and-changes/)
+- [Configuration and security](https://tuya-local-key.dioss.org/configuration/)
+- [Troubleshooting](https://tuya-local-key.dioss.org/troubleshooting/)
+- [Screenshots](https://tuya-local-key.dioss.org/screenshots/)

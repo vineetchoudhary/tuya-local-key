@@ -96,17 +96,17 @@ Open **Set up in…**, choose your integration, and copy the settings into it. I
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/setup-tuya-local-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="screenshots/setup-tuya-local-light.png">
-  <img alt="Tuya-local setup page with IP address, device ID, local key and protocol version" src="screenshots/setup-tuya-local-light.png" width="250">
+  <img alt="Tuya-local setup page with IP address, device ID, local key and protocol version" src="screenshots/setup-tuya-local-light.png" width="250" align="top">
 </picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/setup-localtuya-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="screenshots/setup-localtuya-light.png">
-  <img alt="Localtuya setup page with edition selection and copyable device values" src="screenshots/setup-localtuya-light.png" width="250">
+  <img alt="Localtuya setup page with edition selection and copyable device values" src="screenshots/setup-localtuya-light.png" width="250" align="top">
 </picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/setup-tinytuya-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="screenshots/setup-tinytuya-light.png">
-  <img alt="Tinytuya setup page with connection values and a copyable Python snippet" src="screenshots/setup-tinytuya-light.png" width="250">
+  <img alt="Tinytuya setup page with connection values and a copyable Python snippet" src="screenshots/setup-tinytuya-light.png" width="250" align="top">
 </picture>
 
 ### Download a Support Report
