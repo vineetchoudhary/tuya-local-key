@@ -866,7 +866,7 @@ def test_table_shows_the_scan_columns_only(page):
     headers = page.locator("#thead th").all_inner_texts()
 
     assert [h.strip() for h in headers] == [
-        "Name", "Status", "ID", "Local Key / Node ID", "Protocol", "Product ID", "Product Name",
+        "Name", "Status", "ID", "Local Key / Node ID", "Local IP", "Protocol", "Product ID", "Product Name",
         "Update Time", "Details",
     ]
     assert page.locator("#rows tr").count() == len(DEVICES)
@@ -2065,6 +2065,97 @@ def test_csv_export_includes_the_lan_fields(page, running_app, monkeypatch, tmp_
     assert rows[PLUG.id]["online"] == "true", "the cloud flag stays as it was"
     assert rows[LAMP.id]["device22"] == "true"
     assert rows[PLUG.id]["lan_checked_at"] == "2025-07-08 18:40:00 UTC"
+
+
+# --------------------------------------------------------------------------- #
+# The Local IP column
+# --------------------------------------------------------------------------- #
+# Addresses that sort differently as text and as numbers.
+GATEWAY_SCAN = {
+    PLUG.id: _lan("ok", "192.168.2.100", "3.4"),
+    LAMP.id: _lan("busy", "192.168.2.10", "3.3"),
+    SENSOR.id: _lan("via_gateway", gateway_id=SENSOR.gateway_id),   # its gateway: not listed, not found
+    BARE.id: _lan("not_found"),
+    ZIGBEE_GATEWAY.id: _lan("ok", "192.168.2.9", "3.4", key_from=VALVE.id),
+    VALVE.id: _lan("via_gateway", "192.168.2.9", "3.4", gateway_id=ZIGBEE_GATEWAY.id),
+}
+COLUMNS = ["Name", "Status", "ID", "Local Key / Node ID", "Local IP", "Protocol", "Product ID", "Product Name",
+           "Update Time", "Details"]
+
+
+def column_titles(page):
+    return [title.strip() for title in page.locator("#thead th").all_inner_texts()]
+
+
+def cells(page, column):
+    """{device id: what its cell in this column says}"""
+    return dict(page.locator("#rows tr").evaluate_all(
+        """(rows, column) => rows.map(row => [row.dataset.id, row.querySelector(`td[data-column='${column}']`).innerText])""",
+        column))
+
+
+def test_local_ip_and_protocol_always_show_with_dashes_until_something_is_found(page, running_app, monkeypatch):
+    assert column_titles(page) == COLUMNS
+    for column in ("local_ip", "protocol_version"):
+        assert set(cells(page, column).values()) == {"-"}
+
+    _with_gateways(page, running_app, monkeypatch, ZIGBEE_GATEWAY, VALVE)
+    _scans(running_app, monkeypatch, GATEWAY_SCAN)
+    scanned(page)
+
+    assert column_titles(page) == COLUMNS
+    assert cells(page, "local_ip") == {
+        PLUG.id: "192.168.2.100",
+        LAMP.id: "192.168.2.10",   # busy: where it was last found, as its Local network page says
+        SENSOR.id: "-",
+        BARE.id: "-",
+        ZIGBEE_GATEWAY.id: "192.168.2.9",
+        VALVE.id: "192.168.2.9 Gateway IP",
+    }
+    plug, valve = (row(page, d).bounding_box()["height"] for d in (PLUG, VALVE))
+    assert abs(plug - valve) < 1, "one line, like every other row (the last row has no border)"
+
+
+def test_local_ips_sort_by_number_with_missing_ones_last_both_ways(page, running_app, monkeypatch, tmp_path):
+    _with_gateways(page, running_app, monkeypatch, ZIGBEE_GATEWAY, VALVE)
+    _scans(running_app, monkeypatch, GATEWAY_SCAN)
+    scanned(page)
+
+    page.click("#thead th[data-key='local_ip']")
+    assert listed_ids(page) == [ZIGBEE_GATEWAY.id, VALVE.id, LAMP.id, PLUG.id, SENSOR.id, BARE.id]
+    page.click("#thead th[data-key='local_ip']")
+    descending = [PLUG.id, LAMP.id, ZIGBEE_GATEWAY.id, VALVE.id, SENSOR.id, BARE.id]
+    assert listed_ids(page) == descending
+    assert [r["id"] for r in export_rows(page, tmp_path, "tuya-local-key.csv")] == descending
+
+
+def test_a_sub_device_added_since_the_scan_lists_its_gateways_address(page, running_app, monkeypatch):
+    _with_gateways(page, running_app, monkeypatch, ZIGBEE_GATEWAY, VALVE)
+    _scans(running_app, monkeypatch, GATEWAY_SCAN)
+    scanned(page)
+
+    _with_gateways(page, running_app, monkeypatch, ZIGBEE_GATEWAY, VALVE,
+                   _named_sub(WATER_TIMER, ZIGBEE_GATEWAY))
+
+    assert cells(page, "local_ip")[WATER_TIMER.id] == "192.168.2.9 Gateway IP"
+    page.fill("#filter", "192.168.2.9 Gateway IP")   # found by what its cell says
+    assert listed_ids(page) == [ZIGBEE_GATEWAY.id, VALVE.id, WATER_TIMER.id]
+    assert page.locator("#count").inner_text().startswith("2 devices")
+
+
+def test_an_excluded_device_no_longer_listed_sorts_with_the_missing_addresses(page, running_app, monkeypatch):
+    _with_gateways(page, running_app, monkeypatch, ZIGBEE_GATEWAY, VALVE)
+    _scans(running_app, monkeypatch, GATEWAY_SCAN)
+    scanned(page)
+    select_devices(page, PLUG, VALVE)
+    save_selection(page)
+    _serves(running_app, monkeypatch, [*DEVICES, ZIGBEE_GATEWAY])   # Tuya no longer lists the valve
+    refreshed(page, "#filtersBtn")
+    switch_device_view(page)
+
+    page.click("#thead th[data-key='local_ip']")
+
+    assert list(cells(page, "local_ip").items()) == [(PLUG.id, "192.168.2.100"), (VALVE.id, "-")]
 
 
 # --------------------------------------------------------------------------- #

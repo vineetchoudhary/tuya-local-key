@@ -192,6 +192,13 @@ function setupConnection(d) {
   };
 }
 
+// The address to list for a device: its own, or for a sub-device its gateway's,
+// as its Local network and Set up in… pages show it.
+function localAddress(d) {
+  const { sub, host } = setupConnection(d);
+  return { ip: host, viaGateway: sub };
+}
+
 function networkState(d) {
   const s = setupConnection(d), r = lanResult(s.local), target = s.sub ? s.gateway : d;
   const running = (appState.lanData.job && appState.lanData.job.state === "running" &&
@@ -253,6 +260,7 @@ export {
   lanExplain,
   lanFilterStatus,
   lanStatus,
+  localAddress,
   localKeyOf,
   needsCheck,
   networkState,

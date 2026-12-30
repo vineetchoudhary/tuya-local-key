@@ -65,7 +65,8 @@
 .refresh-status { color: var(--muted); font-size: 13px; font-weight: 600; }
 .refresh-status.ok { color: var(--ok); }
 .refresh-status.error { color: var(--off); }
-.table-scroll { overflow-x: auto; border:1px solid var(--border); border-radius:12px; }
+/* Positioned, so screen-reader text in a cell scrolls with it and can't widen the page. */
+.table-scroll { position: relative; overflow-x: auto; border:1px solid var(--border); border-radius:12px; }
 table { border-collapse: collapse; width: 100%; font-size: 13.5px; white-space: nowrap; }
 th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); }
 th { background: var(--card); font-weight: 600; color: var(--muted); }
@@ -77,6 +78,7 @@ th.active { color: var(--fg); }
 th .arrow { font-size: 10px; margin-left: 3px; }
 tr:last-child td { border-bottom: none; }
 .protocol-note { margin-left: 5px; font-size: 12px; }
+.ip-note { margin-left: 3px; font-size: 12px; }
 /* A gateway key Tuya lists on a sub-device: explained in its tooltip and below the table */
 .key-mark {
   margin-left: 2px; padding: 0 2px; color: var(--muted); font-size: 15px; font-weight: 700;

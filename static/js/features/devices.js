@@ -14,6 +14,7 @@ import {
   keySource,
   lanBadgeText,
   lanStatus,
+  localAddress,
   localKeyOf,
   needsCheck,
   protocolCell,
@@ -39,12 +40,25 @@ const COLUMNS = [
   { key: "online",       label: "Status",       sortable: true, render: statusBadge, sortValue: statusRank },
   { key: "id",           label: "ID",           cls: "mono" },
   { key: "local_key",    label: "Local Key",    header: renderLocalKeyHeader, render: localKeyCell },
+  { key: "local_ip",     label: "Local IP",     sortable: true, render: localIpCell, sortValue: localIpOrder },
   { key: "protocol_version", label: "Protocol", sortable: true, cls: "mono", render: protocolCell,
     sortValue: d => isSubDevice(d) ? "" : d.protocol_version },
   { key: "product_id",   label: "Product ID",   cls: "mono" },
   { key: "product_name", label: "Product Name" },
   { key: "update_time",  label: "Update Time",  sortable: true, render: d => renderTime(d, "update_time") },
 ];
+
+function localIpCell(d) {
+  const { ip, viaGateway } = localAddress(d);
+  if (!ip) return dash();
+  return `<span class="mono">${esc(ip)}</span>` + (viaGateway ? ' <span class="ip-note muted">Gateway IP</span>' : "");
+}
+
+// By number, so .9 comes before .10. No address goes last in either direction.
+function localIpOrder(d, dir) {
+  const ip = d._missing ? "" : localAddress(d).ip;
+  return ip ? ip.split(".").reduce((total, part) => total * 256 + Number(part), 0) : dir * 2 ** 32;
+}
 
 function localKeyCell(d) {
   if (isSubDevice(d)) return renderNodeId(d.node_id);
@@ -207,7 +221,10 @@ function indexDevices() {
     const lan = lanStatus(d) ? lanBadgeText(d) : "";
     const lent = keySource(d) ? `${localKeyOf(d)} key from a sub-device` : "";
     const check = needsCheck(d) ? "check needed" : "";
-    searchIndex.set(d, `${JSON.stringify(d)} ${times} ${change} ${lan} ${lent} ${check}`.toLowerCase());
+    // A sub-device can list its gateway's address without a scan result of its own.
+    const { ip, viaGateway } = localAddress(d);
+    const address = ip && viaGateway ? `${ip} gateway ip` : "";
+    searchIndex.set(d, `${JSON.stringify(d)} ${times} ${change} ${lan} ${lent} ${check} ${address}`.toLowerCase());
   }
 }
 
@@ -225,13 +242,13 @@ function computeList() {
 }
 
 function sortDevices(list) {
-  if (appState.sortState.key) {
-    const { key, dir } = appState.sortState;
-    const column = COLUMNS.find(c => c.key === key);
-    const value = column && column.sortValue ? column.sortValue : (d => d[key]);
-    list = [...list].sort((a, b) => cmp(value(a), value(b)) * dir);
-  }
-  return list;
+  const { key, dir } = appState.sortState;
+  const column = COLUMNS.find(c => c.key === key);
+  if (!column) return list;
+  const value = column.sortValue || (d => d[key]);
+  // Worked out once per device: finding a gateway goes through the whole list.
+  return list.map(d => ({ d, by: value(d, dir) }))
+    .sort((a, b) => cmp(a.by, b.by) * dir).map(entry => entry.d);
 }
 
 // Keep the export list flat. The table adds a gateway for context when only
