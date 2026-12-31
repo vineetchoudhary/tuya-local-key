@@ -26,6 +26,7 @@ python tools/screenshots.py setup-tuya-local setup-localtuya setup-tinytuya loca
 | `login` | `login-{light,dark}.png` | [Login](../docs/screenshots.md#login) |
 | `qr-login` | `qr-login-{light,dark}.png` | [QR Login](../docs/screenshots.md#qr-login) |
 | `devices` | `devices-{light,dark}.png` | [Device Table](../docs/screenshots.md#device-table) |
+| `columns` | `columns-{light,dark}.png` | [Columns](../docs/screenshots.md#columns) |
 | `header-devices` | `header-devices-{light,dark}.png` | [README preview](../README.md) |
 | `header-update` | `header-update-{light,dark}.png` | [Update Badge](../docs/screenshots.md#update-badge) |
 | `update-available` | `update-available-{light,dark}.png` | [Update Available](../docs/screenshots.md#update-available) |

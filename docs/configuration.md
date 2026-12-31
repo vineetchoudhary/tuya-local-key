@@ -16,6 +16,7 @@
 | `DEVICE_CACHE_KEY_FILE` | `cache.key` beside `SESSION_FILE` | Path of the key for the device list and scan results. |
 | `LAN_CACHE_FILE` | `lan.cache` beside `SESSION_FILE` | Path of the encrypted scan results. |
 | `DEVICE_PREFERENCES_FILE` | `device-preferences.json` beside `SESSION_FILE` | Path of account-specific [device exclusions](caching-and-changes.md#saved-device-exclusions). |
+| `TABLE_COLUMNS_FILE` | `table-columns.json` beside `SESSION_FILE` | Path of the [columns hidden in the table](usage.md#choosing-columns). |
 | `UPDATE_CACHE_FILE` | `update-check.json` beside `SESSION_FILE` | Path of the release-check cache. |
 | `CHECK_FOR_UPDATES` | `true` | Checks GitHub for a new release once a day, without sending device or account data. Set to `false` to disable update checks and hide update controls. |
 | `LAN_SUBNET` | _(unset)_ | Your IoT VLAN or subnet, e.g. `192.168.2.0/24`, to prefill the Scan network box before your first scan. Several can be comma-separated. See [Network Scanning](network-scanning.md). |

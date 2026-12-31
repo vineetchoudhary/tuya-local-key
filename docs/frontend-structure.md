@@ -17,6 +17,7 @@ Styles live in `static/css/`. Load them in the order listed in the main template
 | `shell.js` | Top-level views and the error banner |
 | `auth.js` | QR login, login polling, and logout confirmation |
 | `devices.js` | Device loading and refresh, search indexing, table rendering, sorting, gateway grouping, row-click routing, selection highlighting, CSV export, and cache-age updates |
+| `columns.js` | The column picker at the end of the table heading, and loading and saving which columns are hidden |
 | `filters.js` | Home, room, status, and category filters, saved exclusions, selection state, and exclusion/restoration requests |
 | `notices.js` | Cloud and LAN change notices, scan summaries, and dismissal preferences |
 | `panel.js` | Panel navigation, back stack, focus, scroll, and disclosure state |
@@ -31,9 +32,11 @@ Styles live in `static/css/`. Load them in the order listed in the main template
 | `updates.js` | Release checks, badges, and result dialogs |
 | `history.js` | Per-device change history in the side panel, four collapsed filters, pagination, device-scoped clearing, recovery dialogs, and stale-response rejection |
 
-Cross-feature data lives in `shared/state.js` as `appState`. Features keep their timers and private caches in their own modules. Modules in `shared/` provide the API helper, DOM lookup, device/gateway/connection derivations, category labels, constants, HTML/field renderers, formatting, icons, and clipboard support.
+Cross-feature data lives in `shared/state.js` as `appState`. Features keep their timers and private caches in their own modules. Modules in `shared/` provide the API helper, DOM lookup, device/gateway/connection derivations, category labels, constants, HTML/field renderers, popover placement, formatting, icons, and clipboard support.
 
 Feature controllers import shared modules directly. Actions from other controllers are passed to their `init…` function by `app.js`, avoiding circular feature imports. Importing a feature or shared module does not bind DOM events or start requests. The application entrypoint starts the UI. The table routes selection interactions to the filters controller, which updates selection state and asks the table to synchronize checkboxes and row classes.
+
+To add a table column, add it to `COLUMNS` in `devices.js` and its key to `OPTIONAL` in `web/columns.py`, which saves the hidden ones. The picker lists every column but the name.
 
 To add a panel page, provide its renderer and register its body element, title, back label, and optional initial focus selector with `registerPanelPage` in `app.js`. Existing panel navigation and Back handling then apply to it. A page with internal steps can provide `back` and `stepBackLabel` callbacks so the same Back button and Escape key return through those steps before leaving the page. History uses a persistent `staticBody` with `enter`, `leave`, and `capture` hooks to preserve its form controls and load saved entries asynchronously. Its `context` hook also supports removed devices. This context is limited to history and does not restore old device records into setup pages.
 

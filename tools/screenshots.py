@@ -34,7 +34,9 @@ import demo_fleet                                                    # noqa: E40
 import device_cache                                                  # noqa: E402
 import device_values                                                 # noqa: E402
 import lan_scan                                                      # noqa: E402
+import support_report                                                # noqa: E402
 import tuya_devices as core                                          # noqa: E402
+import updates                                                       # noqa: E402
 from playwright.sync_api import Error as PlaywrightError             # noqa: E402
 from playwright.sync_api import sync_playwright                      # noqa: E402
 from web import caches, common                                       # noqa: E402
@@ -50,6 +52,8 @@ DEMO_QR_TOKEN = "demo0000-0000-4000-8000-000000000000"
 
 # The hero crop: the header and the top of the device list, in a narrower window.
 HERO_WIDTH, HERO_HEIGHT = 1120, 560
+# The column picker and the part of the table it opens over.
+COLUMNS_WIDTH = 560
 # Breathing room under the last panel row, so it is not flush with the frame.
 PANEL_TAIL = 28
 # Enough of the table under the change summary to show the badged rows.
@@ -137,6 +141,8 @@ class Fixture:
         device_cache.clear(settings.DEVICE_CACHE_FILE,
                            settings.DEVICE_CACHE_KEY_FILE,
                            settings.LAN_CACHE_FILE)
+        if os.path.exists(settings.TABLE_COLUMNS_FILE):     # every shot starts with all columns
+            os.remove(settings.TABLE_COLUMNS_FILE)
 
     def remember_scan(self):
         """Store a finished scan, as if one ran earlier: results, no notice."""
@@ -237,9 +243,22 @@ def shot_header_devices(page, fx):
     return {"clip": {"x": 0, "y": 0, "width": HERO_WIDTH, "height": HERO_HEIGHT}}
 
 
-def demo_update(fx):
-    version = fx.app.support_report.app_version()
-    major, minor, _ = fx.app.updates.version_parts(version)
+def shot_columns(page, fx):
+    # The end of the table's heading, close enough to read, with two columns hidden.
+    page.set_viewport_size({"width": HERO_WIDTH, "height": HERO_HEIGHT})
+    open_list(page, fx)
+    page.click("#columnsBtn")
+    for title in ("Product ID", "Product Name"):
+        with page.expect_response("**/api/table-columns"):
+            page.locator("#columnChoices").get_by_label(title, exact=True).uncheck()
+    table, picker = page.locator("#tableScroll").bounding_box(), page.locator("#columnsPopover").bounding_box()
+    top, bottom = round(table["y"]) - 14, round(picker["y"] + picker["height"]) + 24
+    return {"clip": {"x": HERO_WIDTH - COLUMNS_WIDTH, "y": top, "width": COLUMNS_WIDTH, "height": bottom - top}}
+
+
+def demo_update():
+    version = support_report.app_version()
+    major, minor, _ = updates.version_parts(version)
     latest = f"{major}.{minor + 1}"
     return {
         "available": True, "current_version": version, "latest_version": latest,
@@ -250,14 +269,14 @@ def demo_update(fx):
 
 
 def shot_header_update(page, fx):
-    page.route("**/api/updates", lambda route: route.fulfill(json=demo_update(fx)))
+    page.route("**/api/updates", lambda route: route.fulfill(json=demo_update()))
     options = shot_header_devices(page, fx)
     page.wait_for_selector("#updateBadge:not(.hidden)")
     return options
 
 
 def shot_update_available(page, fx):
-    page.route("**/api/updates/check", lambda route: route.fulfill(json=demo_update(fx)))
+    page.route("**/api/updates/check", lambda route: route.fulfill(json=demo_update()))
     open_list(page, fx)
     page.click("#footerCheckUpdates")
     page.wait_for_selector("#updateDialog[open]")
@@ -350,7 +369,7 @@ def shot_change_history(page, fx):
     fx.log_in()
     fx.serve(demo_fleet.fleet())
     fx.forget_devices()
-    fx.app._history.purge()     # so the light and dark runs record the same entries
+    fx.app.state.history_store.purge()     # so the light and dark runs record the same entries
     refresh = fx.url + "api/devices?refresh=1"
     fx.history_at(HISTORY_STARTED)
     assert page.request.get(refresh).ok
@@ -480,6 +499,7 @@ SHOTS = {
     "login": shot_login,
     "qr-login": shot_qr_login,
     "devices": shot_devices,
+    "columns": shot_columns,
     "header-devices": shot_header_devices,
     "header-update": shot_header_update,
     "update-available": shot_update_available,

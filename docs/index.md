@@ -20,8 +20,8 @@ Scan a QR code with the Smart Life app, and copy the local keys of your devices.
 </div>
 <figure markdown>
 
-![The device list with local keys, protocol versions and what the network scan found](screenshots/header-devices-light.png#only-light){ width=1120 height=560 loading=lazy }
-![The device list with local keys, protocol versions and what the network scan found](screenshots/header-devices-dark.png#only-dark){ width=1120 height=560 loading=lazy }
+![The device list with local keys, local IPs, protocol versions and what the network scan found](screenshots/header-devices-light.png#only-light){ width=1120 height=560 loading=lazy }
+![The device list with local keys, local IPs, protocol versions and what the network scan found](screenshots/header-devices-dark.png#only-dark){ width=1120 height=560 loading=lazy }
 
 </figure>
 </div>
@@ -32,7 +32,7 @@ Scan a QR code with the Smart Life app, and copy the local keys of your devices.
 
 -   :material-key-variant:{ .lg } __Local keys__
 
-    View and copy them, with the device details, Node IDs and data points. Search and filter the list, or export it as CSV.
+    View and copy them, with the device details, Node IDs and data points. Search and filter the list, choose its columns, or export it as CSV.
 
     [Using the app](usage.md) · [Screenshots](screenshots.md)
 

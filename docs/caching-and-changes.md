@@ -20,9 +20,11 @@ If Tuya is unavailable or your login expires, the saved list stays visible with 
 
 ## Saved Device Exclusions
 
-[Device exclusions](usage.md#excluding-devices) are saved per account in `device-preferences.json`. Every browser using the same installation shares them, and they survive restarts and logout. **Restore all** in the excluded-devices view, or **Clear all** in **Filter**, clears them.
+[Device exclusions](usage.md#excluding-devices) are saved per account in `device-preferences.json`. They are shared everywhere you open the app, and they survive restarts and logout. **Restore all** in the excluded-devices view, or **Clear all** in **Filter**, clears them.
 
-Filter choices are remembered in your browser for each account. Use **Refresh** to pick up changes made in Smart Life.
+The [columns you choose](usage.md#choosing-columns) are saved in `table-columns.json`. They are one choice for all accounts, shared and kept in the same way.
+
+Filter choices are remembered for each account, but only where you made them. Use **Refresh** to pick up changes made in Smart Life.
 
 ## Change Detection
 
@@ -74,7 +76,7 @@ By default, history is kept for 90 days, up to 10,000 entries and 16 MiB. Older 
 
 History survives restarts, updates, expired logins, and a new QR login to the same account. After a Home Assistant backup restore, it comes back when you log in to the account it belongs to. A login to another account deletes it.
 
-- **Dismiss** hides a change notice in that browser. History is kept.
+- **Dismiss** hides a change notice only where you dismiss it. History is kept.
 - **Clear history** clears the open device's history only. Other devices keep theirs, including shared gateway entries.
 - **Log out**, or logging in to another account, deletes history and its key.
 - `CHANGE_HISTORY=off` deletes history and its key when the app starts.

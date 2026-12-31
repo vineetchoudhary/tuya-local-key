@@ -26,6 +26,16 @@ These previews use a demo account. Each image switches between light and dark to
   <img alt="Device table with 60 demo devices" src="screenshots/devices-light.png">
 </picture>
 
+## Columns
+
+Choose which columns the table shows. See [Choosing Columns](usage.md#choosing-columns).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/columns-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/columns-light.png">
+  <img alt="Column picker at the end of the table heading, with Product ID and Product Name hidden" src="screenshots/columns-light.png" width="440">
+</picture>
+
 ## Update Badge
 
 This preview shows a simulated update.
@@ -65,7 +75,7 @@ This preview shows a simulated update.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/scan-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="screenshots/scan-light.png">
-  <img alt="Network scan summary above the scan box, with the Protocol column and LAN status badges filled in" src="screenshots/scan-light.png">
+  <img alt="Network scan summary above the scan box, with the Local IP and Protocol columns and LAN status badges filled in" src="screenshots/scan-light.png">
 </picture>
 
 ## Device Options

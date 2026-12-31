@@ -33,7 +33,7 @@ If the QR code expires, start the login again.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/header-devices-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="screenshots/header-devices-light.png">
-  <img alt="Device list with the local key, protocol version and network status of each device" src="screenshots/header-devices-light.png">
+  <img alt="Device list with the local key, local IP, protocol version and network status of each device" src="screenshots/header-devices-light.png">
 </picture>
 
 The saved device list is reused for up to 3 days. Use **Refresh** to fetch it from Tuya sooner. See [Caching and Changes](caching-and-changes.md).
@@ -55,15 +55,27 @@ Use **Refresh** after changing homes or rooms in Smart Life.
   <img alt="Device table filtered by a search for plug" src="screenshots/filter-light.png">
 </picture>
 
+## Choosing Columns
+
+Use the button at the end of the table heading to choose which columns show. The choice is saved in the app and shared everywhere you open it. Where the app is already open, a change shows when you return to it.
+
+**Local IP** and **Protocol** show a dash until a [network scan](network-scanning.md) or a check finds them. A sub-device shows the address of its gateway, marked **Gateway IP**. Select a column heading to sort, for example by address.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/columns-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="screenshots/columns-light.png">
+  <img alt="Column picker at the end of the table heading, with Product ID and Product Name hidden" src="screenshots/columns-light.png" width="440">
+</picture>
+
 ## Excluding Devices
 
 1. Open **Filter > Select devices**.
 2. Select the devices to hide, then choose **Exclude selected**.
 3. To bring them back, open **Filter > Excluded devices**, then **Filter > Select devices**, select them, and choose **Restore selected**.
 
-Selecting a gateway does not select its sub-devices. Exclusions are saved per account and shared across browsers using the same installation. They hide devices in this app without removing them from Tuya or network scans.
+Selecting a gateway does not select its sub-devices. Exclusions are saved per account and shared everywhere you open the app. They hide devices in this app without removing them from Tuya or network scans.
 
-CSV export follows the current view, filters, search, and sort order.
+CSV export follows the current view, filters, search, and sort order. It always includes every field, also those of hidden columns.
 
 ## Device Details
 

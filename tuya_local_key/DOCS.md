@@ -10,7 +10,8 @@ Retrieve Smart Life / Tuya device local keys using QR-code login. No Tuya IoT de
 4. View, copy, filter, or export your devices. Select a row for device details and local integration setup.
 5. Use **Scan network** with your IoT VLAN or subnet, for example `192.168.2.0/24`, to find local IP addresses and protocol versions. The Home Assistant host must reach TCP port 6668 there.
 6. Use **Filter** to narrow the list by home, room, status, or device category. **Clear all** resets filters and search, and restores excluded devices.
-7. Open **Change history** in a device's options to see changes to its key, IP, protocol, and other settings.
+7. Use the button at the end of the table heading to choose which columns show. The choice is shared everywhere you open the app.
+8. Open **Change history** in a device's options to see changes to its key, IP, protocol, and other settings.
 
 The device list is kept across restarts and reused for up to 3 days. Use **Refresh** to fetch it sooner.
 
