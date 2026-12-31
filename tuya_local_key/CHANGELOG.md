@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.5
+- Added a **Local IP** column to the device list ([#12](https://github.com/vineetchoudhary/tuya-local-key/issues/12)).
+- Added a column picker at the end of the table heading, with your choice shared everywhere you open the app.
+- The documentation is now a website at [tuya-local-key.dioss.org](https://tuya-local-key.dioss.org/).
+- Fixed the whole page scrolling sideways on phones when a gateway's key comes from its sub-devices.
+- Updated TinyTuya to 1.22.1 from 1.22.0.
+- **Full Changelog**: https://github.com/vineetchoudhary/tuya-local-key/compare/v4.4...v4.5
+
+If you find this app helpful, please [⭐ the repo](https://github.com/vineetchoudhary/tuya-local-key) to help other people discover it. Thank you!
+
 ## 4.4
 - Updated TinyTuya to 1.22.0 from 1.21.2.
 - **Full Changelog**: https://github.com/vineetchoudhary/tuya-local-key/compare/v4.3...v4.4
