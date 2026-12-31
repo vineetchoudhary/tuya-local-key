@@ -6,10 +6,11 @@ import { plural } from "../shared/format.js";
 import { esc } from "../shared/html.js";
 import { icon } from "../shared/icons.js";
 import { lanFilterStatus } from "../shared/model.js";
+import { placePopover } from "../shared/popover.js";
 import { appState } from "../shared/state.js";
 
 // Cross-feature actions are connected by app.js.
-let closeMoreMenu, closePanel, computeList, focusPanelPage, groupedRows, loadDevices, render, renderHead, renderRows, resetLan, syncTableSelection;
+let closeMoreMenu, closePanel, computeList, focusPanelPage, groupedRows, loadColumns, loadDevices, render, renderHead, renderRows, resetLan, syncTableSelection;
 
 // Filters never change the source device records used for setup and scans.
 function homeIdsOf(d) {
@@ -234,20 +235,7 @@ function renderRoomFilter() {
   refresh.textContent = refresh.disabled ? "Refreshing…" : "Refresh";
 }
 
-function positionFiltersPopover() {
-  const popover = $("filtersPopover");
-  const button = $("filtersBtn");
-  // Refresh temporarily hides the device view. Measuring its hidden anchor
-  // would place the popover at the viewport origin until the next interaction.
-  if (popover.classList.contains("hidden") || !button.getClientRects().length) return;
-  const anchor = button.getBoundingClientRect();
-  const { width, height } = popover.getBoundingClientRect();
-  const left = Math.max(16, Math.min(anchor.right - width, innerWidth - width - 16));
-  let top = anchor.bottom + 8;
-  if (top + height > innerHeight - 16 && anchor.top - height - 8 >= 16) top = anchor.top - height - 8;
-  popover.style.left = `${left}px`;
-  popover.style.top = `${Math.max(16, Math.min(top, innerHeight - height - 16))}px`;
-}
+function positionFiltersPopover() { placePopover($("filtersPopover"), $("filtersBtn")); }
 
 function closeFilters(refocus = false) {
   $("filtersPopover").classList.add("hidden");
@@ -405,7 +393,8 @@ async function refreshExclusions(attempt = 0) {
   clearTimeout(refreshRetry);
   if (!appState.exclusionsLoaded || appState.exclusionBusy) return;
   const generation = ++appState.exclusionLoadGeneration, session = appState.accountGeneration, expectedAccount = appState.accountId;
-  const result = await api("/api/device-exclusions");
+  // The columns come along, so another browser's choice shows here too.
+  const [result] = await Promise.all([api("/api/device-exclusions"), loadColumns()]);
   if (generation !== appState.exclusionLoadGeneration || session !== appState.accountGeneration) return;
   if (!result.ok || !validExclusions(result.body)) {
     // An error from the app itself is final.
@@ -518,7 +507,7 @@ let initialized = false;
 function initFilters(actions = {}) {
   if (initialized) return;
   initialized = true;
-  ({ closeMoreMenu, closePanel, computeList, focusPanelPage, groupedRows, loadDevices, render, renderHead, renderRows, resetLan, syncTableSelection } = actions);
+  ({ closeMoreMenu, closePanel, computeList, focusPanelPage, groupedRows, loadColumns, loadDevices, render, renderHead, renderRows, resetLan, syncTableSelection } = actions);
   $("excludedViewBtn").onclick = () => setDeviceView(appState.deviceView === "active" ? "excluded" : "active");
   $("backToDevicesBtn").onclick = () => setDeviceView("active");
   $("selectDevicesBtn").onclick = () => setSelectionMode(true);

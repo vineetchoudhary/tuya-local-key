@@ -20,6 +20,8 @@ web/devices.py
   GET  /api/devices         -> {"devices": [...], "cached_at": ts,
                                 "changes"?: {...}, "stale"?: true} | 401/502 {"error"}
   GET/PATCH /api/device-exclusions -> {"excluded_ids": [...], "revision", "account_id"}
+web/columns.py
+  GET/PATCH /api/table-columns -> {"hidden": [...]}; PATCH takes {"hide"?: [...], "show"?: [...]}
 web/lan.py
   GET  /api/lan             -> {"results", "summary", "changes", "changes_at",
                                 "targets", "job"} | 401
@@ -40,7 +42,7 @@ import os
 
 from flask import Flask
 
-from web import accounts, devices, history, lan, pages, security, settings, state, support
+from web import accounts, columns, devices, history, lan, pages, security, settings, state, support
 
 settings.load()
 state.reset()
@@ -54,7 +56,7 @@ app.json.sort_keys = False
 _ = app.logger
 # Security first: its checks run before every other request handler.
 for blueprint in (security.blueprint, pages.blueprint, accounts.blueprint, devices.blueprint,
-                  history.blueprint, lan.blueprint, support.blueprint):
+                  columns.blueprint, history.blueprint, lan.blueprint, support.blueprint):
     app.register_blueprint(blueprint)
 
 

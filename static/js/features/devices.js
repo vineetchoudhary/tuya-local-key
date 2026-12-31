@@ -24,7 +24,7 @@ import {
 import { appState } from "../shared/state.js";
 
 // Cross-feature actions are connected by app.js.
-let applyExclusions, banner, changeBadge, closePanel, exclusionError, inCurrentView, indexChanges, isWatchingScan, loadHomes, loadLan, matchesFilters, openPanel, render, renderPanel, resetExclusions, resetLan, selectAllDevices, selectionIds, setDeviceSelected, show, syncSelectionUi, validExclusions, watchScan;
+let applyExclusions, banner, changeBadge, closePanel, exclusionError, inCurrentView, indexChanges, isWatchingScan, loadColumns, loadHomes, loadLan, matchesFilters, openPanel, render, renderPanel, resetExclusions, resetLan, selectAllDevices, selectionIds, setDeviceSelected, show, syncSelectionUi, validExclusions, watchScan;
 
 let cacheStatusTimer = null;
 
@@ -34,6 +34,8 @@ let searchIndex = new WeakMap();
 
 // Column definitions drive both the header and the rows (kept in sync). The
 // fields left out here (uuid, category, specs, …) live in the details panel.
+// Every column but the name can be hidden. A new one goes into OPTIONAL in
+// web/columns.py too, which saves the choice.
 const COLUMNS = [
   { key: "name",         label: "Name",         sortable: true,
     render: d => esc(d.name) + changeBadge(d.id) },
@@ -47,6 +49,14 @@ const COLUMNS = [
   { key: "product_name", label: "Product Name" },
   { key: "update_time",  label: "Update Time",  sortable: true, render: d => renderTime(d, "update_time") },
 ];
+
+function visibleColumns() { return COLUMNS.filter(c => !appState.hiddenColumns.has(c.key)); }
+
+// What the column picker offers, in the table's order.
+function columnChoices() {
+  return COLUMNS.filter(c => c.key !== "name")
+    .map(c => ({ key: c.key, label: c.key === "local_key" ? localKeyLabel() : c.label }));
+}
 
 function localIpCell(d) {
   const { ip, viaGateway } = localAddress(d);
@@ -117,7 +127,7 @@ async function loadDevices(msg, inline, refresh) {
   }
   try {
     const [devicesResponse, preferencesResponse] = await Promise.all([
-      api(refresh ? "/api/devices?refresh=1" : "/api/devices"), api("/api/device-exclusions"),
+      api(refresh ? "/api/devices?refresh=1" : "/api/devices"), api("/api/device-exclusions"), loadColumns(),
     ]);
     if (generation !== appState.deviceLoadGeneration) return;
     const { ok, status, body } = devicesResponse;
@@ -202,10 +212,11 @@ async function loadDevices(msg, inline, refresh) {
   }
 }
 
+// The account's full list keeps the heading stable through filtering and collapse.
+function localKeyLabel() { return appState.deviceData.some(isSubDevice) ? "Local Key / Node ID" : "Local Key"; }
+
 function renderLocalKeyHeader() {
-  // The account's full list keeps the heading stable through filtering and collapse.
-  const label = appState.deviceData.some(isSubDevice) ? "Local Key / Node ID" : "Local Key";
-  return `<span class="key-heading"><span>${label}</span>${renderLocalKeyToggle("table")}</span>`;
+  return `<span class="key-heading"><span>${localKeyLabel()}</span>${renderLocalKeyToggle("table")}</span>`;
 }
 
 // The filter matches every field, specs included, so the haystack is built once
@@ -243,8 +254,8 @@ function computeList() {
 
 function sortDevices(list) {
   const { key, dir } = appState.sortState;
-  const column = COLUMNS.find(c => c.key === key);
-  if (!column) return list;
+  const column = visibleColumns().find(c => c.key === key);
+  if (!column) return list;   // no sort chosen, or its column is hidden now
   const value = column.sortValue || (d => d[key]);
   // Worked out once per device: finding a gateway goes through the whole list.
   return list.map(d => ({ d, by: value(d, dir) }))
@@ -296,17 +307,25 @@ function nameCell(entry) {
     (subs.length ? `<span class="badge muted gateway-count" title="${esc(countTip)}">${subs.length}</span>` : "") + `</span>`;
 }
 
+function columnsButton() {
+  const open = !$("columnsPopover").classList.contains("hidden");
+  return `<button id="columnsBtn" class="icon-btn" type="button" aria-haspopup="dialog" aria-expanded="${open}" ` +
+    `aria-controls="columnsPopover" aria-label="Choose columns" title="Choose columns">${icon("columns")}</button>`;
+}
+
 function renderHead() {
+  const focused = document.activeElement && document.activeElement.id === "columnsBtn";
   const select = appState.selectionMode ? `<th class="select-col"><input id="selectAllDevices" type="checkbox" ` +
     `aria-label="Select all shown devices" title="Select all shown devices"></th>` : "";
-  $("thead").innerHTML = `<tr>${select}` + COLUMNS.map(c => {
+  $("thead").innerHTML = `<tr>${select}` + visibleColumns().map(c => {
     const label = c.header ? c.header() : c.label;
     const cls = c.key === "name" ? " name-col" : "";
     if (!c.sortable) return `<th${cls ? ` class="${cls.trim()}"` : ""}>${label}</th>`;
     const active = appState.sortState.key === c.key;
     const arrow = active ? (appState.sortState.dir === 1 ? "▲" : "▼") : "";
     return `<th class="sortable${cls}${active ? " active" : ""}" data-key="${c.key}">${label}<span class="arrow">${arrow}</span></th>`;
-  }).join("") + (appState.selectionMode ? "" : `<th class="details-col"><span class="sr-only">Details</span></th>`) + `</tr>`;
+  }).join("") + (appState.selectionMode ? "" : `<th class="details-col"><span class="sr-only">Details</span>${columnsButton()}</th>`) + `</tr>`;
+  if (focused && $("columnsBtn")) $("columnsBtn").focus({ preventScroll: true });
 }
 
 function renderRows(list) {
@@ -315,6 +334,7 @@ function renderRows(list) {
   const online = current.filter(isOnline).length;
   const hidden = entries.filter(entry => entry.hidden).length;
   const context = entries.filter(entry => entry.context).length;
+  const columns = visibleColumns();
   $("count").innerHTML = `${list.length} ${appState.deviceView === "excluded" ? "excluded " : ""}device${list.length===1?"":"s"} ` +
     `<span class="muted">· ${online} online · ${current.length-online} offline` +
     (missing ? ` · ${missing} not in the current list` : "") +
@@ -324,7 +344,7 @@ function renderRows(list) {
     const d = entry.device;
     const select = appState.selectionMode ? `<td class="select-col"><input type="checkbox" data-device-select="${esc(d.id)}" ` +
       `aria-label="Select ${esc(d.name || d.id)}"${entry.context ? " disabled" : ""}></td>` : "";
-    const cells = COLUMNS.map(c => {
+    const cells = columns.map(c => {
       const cls = [c.cls, c.key === "name" ? "name-col" : ""].filter(Boolean).join(" ");
       const val = d._missing ? c.key === "name" ? `<span class="device-name">${esc(d.id)}</span>`
         : c.key === "id" ? esc(d.id) : c.key === "online" ? '<span class="muted">Not in the current device list</span>' : dash()
@@ -346,7 +366,7 @@ function renderRows(list) {
   $("emptyDevices").classList.toggle("hidden", !!entries.length);
   $("emptyDevices").innerHTML = entries.length ? "" : emptyListMessage();
   // The footnote for the * on a key from a sub-device, while one is listed.
-  $("keyMarkNote").classList.toggle("hidden", !entries.some(entry =>
+  $("keyMarkNote").classList.toggle("hidden", appState.hiddenColumns.has("local_key") || !entries.some(entry =>
     !entry.hidden && !isSubDevice(entry.device) && keySource(entry.device)));
   syncSelectionUi(selectionIds(entries));
 }
@@ -402,7 +422,7 @@ let initialized = false;
 function initDevices(actions = {}) {
   if (initialized) return;
   initialized = true;
-  ({ applyExclusions, banner, changeBadge, closePanel, exclusionError, inCurrentView, indexChanges, isWatchingScan, loadHomes, loadLan, matchesFilters, openPanel, render, renderPanel, resetExclusions, resetLan, selectAllDevices, selectionIds, setDeviceSelected, show, syncSelectionUi, validExclusions, watchScan } = actions);
+  ({ applyExclusions, banner, changeBadge, closePanel, exclusionError, inCurrentView, indexChanges, isWatchingScan, loadColumns, loadHomes, loadLan, matchesFilters, openPanel, render, renderPanel, resetExclusions, resetLan, selectAllDevices, selectionIds, setDeviceSelected, show, syncSelectionUi, validExclusions, watchScan } = actions);
   // sort on header click
   $("thead").addEventListener("click", (e) => {
     if (e.target.closest("[data-key-toggle]")) return;   // handled by the toggle listener
@@ -464,6 +484,7 @@ function initDevices(actions = {}) {
 }
 
 export {
+  columnChoices,
   computeList,
   groupedRows,
   indexDevices,

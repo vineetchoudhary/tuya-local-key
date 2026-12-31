@@ -1095,6 +1095,7 @@ def _forget_devices(app):
         # Visibility preferences intentionally outlive cache clears in the app.
         # Each browser test still needs its own account preference state.
         Path(app.settings.DEVICE_PREFERENCES_FILE).unlink(missing_ok=True)
+        Path(app.settings.TABLE_COLUMNS_FILE).unlink(missing_ok=True)
 
 
 @pytest.fixture()
@@ -2068,7 +2069,7 @@ def test_csv_export_includes_the_lan_fields(page, running_app, monkeypatch, tmp_
 
 
 # --------------------------------------------------------------------------- #
-# The Local IP column
+# The Local IP column, and choosing which columns show
 # --------------------------------------------------------------------------- #
 # Addresses that sort differently as text and as numbers.
 GATEWAY_SCAN = {
@@ -2087,6 +2088,10 @@ def column_titles(page):
     return [title.strip() for title in page.locator("#thead th").all_inner_texts()]
 
 
+def without(*titles):
+    return [title for title in COLUMNS if title not in titles]
+
+
 def cells(page, column):
     """{device id: what its cell in this column says}"""
     return dict(page.locator("#rows tr").evaluate_all(
@@ -2094,10 +2099,47 @@ def cells(page, column):
         column))
 
 
+def pick_columns(page, hide=(), show=()):
+    """Change the columns in the picker, and wait until each change is saved."""
+    if not page.locator("#columnsPopover").is_visible():
+        page.locator("#columnsBtn").click()
+    for title, shown in [(t, False) for t in hide] + [(t, True) for t in show]:
+        with page.expect_response(lambda r: r.url.endswith("/api/table-columns") and r.request.method == "PATCH") as saved:
+            page.locator("#columnChoices").get_by_label(title, exact=True).set_checked(shown)
+        assert saved.value.ok
+    page.locator("#columnsClose").click()
+
+
+def saved_columns(page):
+    return page.request.get(page.url + "api/table-columns").json()["hidden"]
+
+
+def comes_back_to_the_page(page):
+    """What the browser tells a page whose tab or window is opened again."""
+    with page.expect_response(lambda r: r.url.endswith("/api/table-columns")):
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+
+@pytest.fixture()
+def second_browser(browser, server, page):
+    """The same app in another browser: nothing is shared but the server."""
+    context = browser.new_context(viewport={"width": 1440, "height": 1000}, accept_downloads=True)
+    other = context.new_page()
+    try:
+        other.goto(server, wait_until="networkidle")
+        other.wait_for_selector("#rows tr")
+        yield other
+    finally:
+        context.close()
+
+
 def test_local_ip_and_protocol_always_show_with_dashes_until_something_is_found(page, running_app, monkeypatch):
     assert column_titles(page) == COLUMNS
     for column in ("local_ip", "protocol_version"):
         assert set(cells(page, column).values()) == {"-"}
+    open_filters(page)
+    assert page.locator("#filtersPopover input[type='checkbox']").count() == 0, "columns are not chosen here"
+    page.locator("#filtersClose").click()
 
     _with_gateways(page, running_app, monkeypatch, ZIGBEE_GATEWAY, VALVE)
     _scans(running_app, monkeypatch, GATEWAY_SCAN)
@@ -2156,6 +2198,247 @@ def test_an_excluded_device_no_longer_listed_sorts_with_the_missing_addresses(pa
     page.click("#thead th[data-key='local_ip']")
 
     assert list(cells(page, "local_ip").items()) == [(PLUG.id, "192.168.2.100"), (VALVE.id, "-")]
+
+
+def test_every_column_but_the_name_can_be_hidden_and_shown_again(page, tmp_path):
+    choices = page.locator("#columnChoices label")
+    page.locator("#columnsBtn").click()
+    assert choices.all_inner_texts() == without("Name", "Details")
+    assert all(choices.locator("input").nth(n).is_checked() for n in range(choices.count()))
+    page.locator("#columnsClose").click()
+
+    pick_columns(page, hide=without("Name", "Details"))
+
+    assert column_titles(page) == ["Name", "Details"]
+    assert len(saved_columns(page)) == 8, "web/columns.py knows every column the picker offers"
+    assert page.locator("#rows tr").first.locator("td").count() == 2
+    exported = export_rows(page, tmp_path, "tuya-local-key.csv")
+    assert exported[0]["local_key"] == PLUG.local_key, "an export has every field, hidden or not"
+    pick_columns(page, show=without("Name", "Details"))
+    assert column_titles(page) == COLUMNS and saved_columns(page) == []
+
+
+def test_the_chosen_columns_show_in_every_browser(page, second_browser, restores_session):
+    pick_columns(page, hide=["Product ID", "Update Time"])
+    assert column_titles(second_browser) == COLUMNS, "a page already open keeps its columns while it is in use"
+    comes_back_to_the_page(second_browser)
+    expect(second_browser.locator("#thead th")).to_have_count(len(COLUMNS) - 2)
+    assert column_titles(second_browser) == without("Product ID", "Update Time")
+
+    second_browser.reload(wait_until="networkidle")
+    second_browser.wait_for_selector("#rows tr")
+    assert column_titles(second_browser) == without("Product ID", "Update Time")
+    second_browser.locator("#columnsBtn").click()
+    expect(second_browser.locator("#columnChoices").get_by_label("Product ID", exact=True)).not_to_be_checked()
+
+    session = Path(restores_session.settings.SESSION_FILE)
+    saved = session.read_text()
+    page.click("#logoutBtn")
+    page.click("#logoutDialog button[value='logout']")
+    page.wait_for_selector("#login:not(.hidden)")
+    session.write_text(saved)   # logged in again
+    page.reload(wait_until="networkidle")
+    page.wait_for_selector("#rows tr")
+    assert column_titles(page) == without("Product ID", "Update Time"), "it is no account data, so logging out keeps it"
+
+
+def test_two_browsers_do_not_undo_each_others_columns(page, second_browser):
+    pick_columns(page, hide=["Product ID"])
+    # The second browser hasn't heard of that yet.
+    pick_columns(second_browser, hide=["Update Time"])
+
+    assert column_titles(second_browser) == without("Product ID", "Update Time")
+    assert saved_columns(page) == ["product_id", "update_time"]
+
+
+def test_a_column_that_could_not_be_saved_comes_back(page):
+    def fail(route):
+        route.fulfill(status=503, json={"error": "columns_not_saved"}) if route.request.method == "PATCH" else route.continue_()
+
+    page.route("**/api/table-columns", fail)
+    page.locator("#columnsBtn").click()
+    status = page.get_by_label("Status", exact=True)
+    status.click()
+    expect(page.locator("#refreshStatus")).to_have_text("Could not save your columns. Try again.")
+    expect(status).to_be_checked()
+    assert column_titles(page) == COLUMNS
+
+    page.unroute("**/api/table-columns", fail)
+    pick_columns(page, hide=["Status"])
+    expect(page.locator("#refreshStatus")).to_be_hidden()
+    assert column_titles(page) == without("Status")
+
+
+def test_quick_clicks_are_saved_in_order_without_flickering(page):
+    page.evaluate("""() => {
+        // Each save takes a while to leave and to come back. The third, which shows ID again, takes longest.
+        const send = window.fetch, pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const delays = [30, 60, 250, 0, 0];
+        window.headings = [];
+        window.fetch = async (...args) => {
+            if ((args[1] || {}).method !== "PATCH") return send(...args);
+            await pause(delays.shift());
+            const reply = await send(...args);
+            await pause(60);
+            return reply;
+        };
+        new MutationObserver(() => {
+            const titles = [...document.querySelectorAll("#thead th")].map(th => th.innerText.trim()).join("|");
+            if (titles !== window.headings.at(-1)) window.headings.push(titles);
+        }).observe(document.getElementById("thead"), { childList: true });
+    }""")
+    page.locator("#columnsBtn").click()
+    choices = page.locator("#columnChoices")
+    for title in ("ID", "Protocol", "ID", "ID", "Product ID"):
+        choices.get_by_label(title, exact=True).click()
+    page.wait_for_timeout(1200)   # the five saves, one after the other
+
+    assert saved_columns(page) == ["id", "protocol_version", "product_id"]
+    assert column_titles(page) == without("ID", "Protocol", "Product ID")
+    assert page.evaluate("window.headings") == ["|".join(without(*hidden)) for hidden in (
+        ("ID",), ("ID", "Protocol"), ("Protocol",), ("ID", "Protocol"), ("ID", "Protocol", "Product ID"))], \
+        "each click shows at once, and no reply brings an older state back"
+
+
+def test_a_late_reply_does_not_undo_a_column_just_hidden(page):
+    held = []
+    page.route("**/api/table-columns", lambda route: held.append(route) if route.request.method == "GET" and not held
+               else route.continue_())
+    with page.expect_request(lambda r: r.url.endswith("/api/table-columns") and r.method == "GET"):
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+    pick_columns(page, hide=["Status"])
+
+    held[0].fulfill(json={"hidden": []})   # asked for before the change
+    page.wait_for_timeout(200)
+
+    assert column_titles(page) == without("Status")
+
+
+def test_coming_back_to_the_page_during_a_save_keeps_the_new_columns(page):
+    held, reads = [], []
+    page.route("**/api/table-columns", lambda route: held.append(route) if route.request.method == "PATCH"
+               else (reads.append(route), route.continue_()))
+    page.locator("#columnsBtn").click()
+    with page.expect_request(lambda r: r.url.endswith("/api/table-columns") and r.method == "PATCH"):
+        page.get_by_label("Status", exact=True).click()
+
+    with page.expect_response(lambda r: r.url.endswith("/api/device-exclusions")):
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(100)
+    assert reads == [], "the app would still answer with the old columns"
+    assert column_titles(page) == without("Status")
+
+    held[0].continue_()
+    expect(page.get_by_label("Status", exact=True)).not_to_be_checked()
+    page.wait_for_timeout(100)
+    assert column_titles(page) == without("Status")
+
+
+def test_hiding_the_sorted_column_drops_its_sort(page, running_app, monkeypatch):
+    _scans(running_app, monkeypatch, FIRST_SCAN)
+    scanned(page)
+    unsorted = listed_ids(page)
+    page.click("#thead th[data-key='local_ip']")
+    by_address = [LAMP.id, PLUG.id, SENSOR.id, BARE.id]
+    assert listed_ids(page) == by_address != unsorted
+
+    pick_columns(page, hide=["Local IP"])
+    assert listed_ids(page) == unsorted, "nothing on screen would explain the order"
+    pick_columns(page, show=["Local IP"])
+    assert listed_ids(page) == by_address
+
+
+def test_hiding_the_key_column_hides_its_footnote(page, running_app, monkeypatch):
+    _with_gateways(page, running_app, monkeypatch, ZIGBEE_GATEWAY, VALVE)
+    _scans(running_app, monkeypatch, GATEWAY_SCAN)
+    scanned(page)
+    expect(page.locator("#keyMarkNote")).to_be_visible()
+
+    pick_columns(page, hide=["Local Key / Node ID"])
+
+    expect(page.locator("#keyMarkNote")).to_be_hidden()
+
+
+def test_the_column_picker_works_from_the_keyboard_and_leaves_the_panel_open(page):
+    open_panel(page, PLUG.name)
+    button = page.locator("#columnsBtn")
+    expect(button).to_have_accessible_name("Choose columns")
+    button.focus()
+    page.keyboard.press("Enter")
+    expect(button).to_have_attribute("aria-expanded", "true")
+    expect(page.get_by_label("Status", exact=True)).to_be_focused()
+    page.keyboard.press("Space")
+    expect(page.locator("#thead th")).to_have_count(len(COLUMNS) - 1)
+    expect(page.get_by_label("Status", exact=True)).to_be_focused()   # the heading was repainted, not the picker
+    page.keyboard.press("Escape")
+    expect(page.locator("#columnsPopover")).to_be_hidden()
+    expect(button).to_be_focused()
+    expect(button).to_have_attribute("aria-expanded", "false")
+    repaint(page)
+    expect(button).to_be_focused()
+    assert page.locator("#panel").get_attribute("aria-hidden") == "false"
+
+
+def test_the_column_picker_closes_when_the_page_is_used_elsewhere(page):
+    popover = page.locator("#columnsPopover")
+    page.locator("#columnsBtn").click()
+    page.locator("#columnsBtn").click()
+    expect(popover).to_be_hidden()
+    page.locator("#columnsBtn").click()
+    page.locator("#count").click()
+    expect(popover).to_be_hidden()
+    page.locator("#columnsBtn").click()
+    page.locator("#filter").focus()
+    expect(popover).to_be_hidden()
+    page.locator("#columnsBtn").click()
+    enter_selection(page)
+    expect(popover).to_be_hidden()
+    expect(page.locator("#columnsBtn")).to_have_count(0)
+    page.locator("#selectionDoneBtn").click()
+    expect(page.locator("#columnsBtn")).to_have_attribute("aria-expanded", "false")
+
+    page.locator("#columnsBtn").click()
+    for view in ("login", "devices"):   # the login ended, and a new one brings the list back
+        page.evaluate("async view => (await import(new URL('features/shell.js', "
+                      "document.querySelector('script[type=module]').src))).show(view)", view)
+    expect(page.locator("#columnsBtn")).to_be_visible()
+    expect(popover).to_be_hidden()
+
+
+def test_clear_all_in_filter_leaves_the_columns_alone(page):
+    pick_columns(page, hide=["Product ID"])
+    expect(page.locator("#filterCount")).to_be_hidden()   # a hidden column is not a filter
+    page.fill("#filter", PLUG.name)
+    open_filters(page)
+    page.locator("#clearAllFilters").click()
+    expect(page.locator("#filter")).to_have_value("")
+    assert column_titles(page) == without("Product ID")
+
+
+@pytest.mark.parametrize("width, height, scheme", [(1440, 1000, "dark"), (1024, 768, "light"), (390, 700, "light"),
+                                                   (320, 568, "dark")])
+def test_the_column_picker_stays_in_reach_and_inside_the_window(page, running_app, monkeypatch, width, height, scheme):
+    _with_gateways(page, running_app, monkeypatch, ZIGBEE_GATEWAY, VALVE)
+    _scans(running_app, monkeypatch, GATEWAY_SCAN)
+    scanned(page)
+    page.set_viewport_size({"width": width, "height": height})
+    page.emulate_media(color_scheme=scheme)
+    table, button = page.locator("#tableScroll"), page.locator("#columnsBtn")
+    assert table.evaluate("el => el.scrollWidth > el.clientWidth"), "the table is wider than its box here"
+    for scrolled in (0, 9999):
+        table.evaluate("(el, left) => { el.scrollLeft = left; }", scrolled)
+        box, edge = button.bounding_box(), table.bounding_box()
+        assert 0 < edge["x"] + edge["width"] - box["x"] - box["width"] < 20, "at the end of the heading, however far it is scrolled"
+    button.scroll_into_view_if_needed()
+    button.click()
+    popover = page.locator("#columnsPopover").bounding_box()
+    assert popover["x"] >= 0 and popover["x"] + popover["width"] <= width
+    assert popover["y"] >= 0 and popover["y"] + popover["height"] <= height
+    box = page.locator("#columnChoices input").first.bounding_box()
+    assert (box["width"], box["height"]) == (16, 16)
+    assert "Key from a sub-device" in row(page, ZIGBEE_GATEWAY).inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth") <= width, \
+        "only the table scrolls sideways, screen-reader text in it included"
 
 
 # --------------------------------------------------------------------------- #

@@ -68,6 +68,14 @@
   <span id="exclusionStatus" class="sr-only" role="status" aria-live="polite"></span>
   {% include "partials/scan.html" %}
   <div id="emptyDevices" class="empty-list hidden" role="status"></div>
+  <div id="columnsPopover" class="filter-popover columns-popover hidden" role="dialog" aria-labelledby="columnsTitle">
+    <div class="filter-popover-head">
+      <h3 id="columnsTitle">Columns</h3>
+      <button id="columnsClose" class="icon-btn" type="button" aria-label="Close columns" title="Close columns"></button>
+    </div>
+    <div id="columnChoices"></div>
+    <p class="home-hint">Shared everywhere you open this app.</p>
+  </div>
   <div id="tableScroll" class="table-scroll">
     <table id="table">
       <thead id="thead"></thead>

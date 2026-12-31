@@ -40,7 +40,7 @@ def reset():
         persist=settings.DEVICE_CACHE_PERSIST, retention_days=settings.HISTORY_RETENTION_DAYS,
         forbidden_paths=(settings.SESSION_FILE, settings.DEVICE_CACHE_FILE, settings.DEVICE_CACHE_KEY_FILE,
                          settings.LAN_CACHE_FILE, settings.DEVICE_PREFERENCES_FILE,
-                         settings.UPDATE_CACHE_FILE, settings.OPTIONS_FILE))
+                         settings.TABLE_COLUMNS_FILE, settings.UPDATE_CACHE_FILE, settings.OPTIONS_FILE))
     history_reset_secret = os.urandom(32)
     # LAN scan results, stored like the device list and cleared with it. One scan
     # job at a time, on its own thread; lan_lock guards both.

@@ -498,6 +498,7 @@ def test_the_page_still_works_behind_a_plain_http_proxy_that_rewrites_host(webap
 
 @pytest.mark.parametrize("method,path", [
     ("POST", "/api/login/start"), ("POST", "/api/login/poll"), ("PATCH", "/api/device-exclusions"),
+    ("PATCH", "/api/table-columns"),
     ("POST", "/api/lan/scan"), ("DELETE", "/api/lan/scan"), ("POST", "/api/lan/read"),
     ("POST", "/api/support-report"), ("DELETE", "/api/history"), ("POST", "/api/history/reset"),
 ])

@@ -28,7 +28,7 @@ def load():
     global SESSION_FILE, OPTIONS_FILE, QR_SCHEME, LAN_SUBNET, AUTH_USERNAME, AUTH_PASSWORD
     global CHECK_FOR_UPDATES, DEVICE_CACHE_PERSIST, CHANGE_HISTORY, HISTORY_RETENTION_DAYS
     global DEVICE_CACHE_FILE, DEVICE_CACHE_KEY_FILE, LAN_CACHE_FILE, DEVICE_PREFERENCES_FILE
-    global UPDATE_CACHE_FILE, HISTORY_FILE, HISTORY_KEY_FILE
+    global TABLE_COLUMNS_FILE, UPDATE_CACHE_FILE, HISTORY_FILE, HISTORY_KEY_FILE
 
     SESSION_FILE = os.environ.get(
         "SESSION_FILE", os.path.expanduser("~/.config/tuya-smartlife/session.json")
@@ -62,6 +62,7 @@ def load():
     DEVICE_PREFERENCES_FILE = os.environ.get(
         "DEVICE_PREFERENCES_FILE", os.path.join(session_dir, "device-preferences.json")
     )
+    TABLE_COLUMNS_FILE = os.environ.get("TABLE_COLUMNS_FILE", os.path.join(session_dir, "table-columns.json"))
     UPDATE_CACHE_FILE = os.environ.get("UPDATE_CACHE_FILE", os.path.join(session_dir, "update-check.json"))
     DEVICE_CACHE_PERSIST = setting("DEVICE_CACHE", "on").lower() not in OFF
     history_setting = setting("CHANGE_HISTORY", "on").strip().lower()

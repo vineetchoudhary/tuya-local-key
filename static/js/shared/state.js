@@ -7,6 +7,7 @@ const appState = {
   collapsedGateways: new Set(), // Normal browsing starts with gateways expanded.
   filteredCollapsedGateways: new Set(), // Searching keeps its own expansion state.
   tableKeysVisible: false,
+  hiddenColumns: new Set(), // Of the device table. The server keeps them for every browser.
   panelKeyVisible: false,
   selectedId: null,
   bulkSelectedIds: new Set(), // Selection is independent of the open details panel.

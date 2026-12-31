@@ -23,6 +23,7 @@ devices.cache
 lan.cache
 cache.key
 device-preferences.json
+table-columns.json
 update-check.json
 .env
 .env.*

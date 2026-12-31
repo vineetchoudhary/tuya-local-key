@@ -1,6 +1,7 @@
 // Application composition and shared event routing.
 import { api } from "./shared/api.js";
 import * as auth from "./features/auth.js";
+import * as columns from "./features/columns.js";
 import { copyOnClick } from "./shared/clipboard.js";
 import * as details from "./features/details.js";
 import * as deviceMenu from "./features/device-menu.js";
@@ -20,11 +21,16 @@ import * as values from "./features/values.js";
 import * as updates from "./features/updates.js";
 import { appState } from "./shared/state.js";
 
+function renderTable() {
+  devices.renderHead();
+  devices.renderRows(devices.computeList());
+  columns.placePicker();
+}
+
 export function render() {
   filters.renderHomeFilter();
   notices.renderNotices();
-  devices.renderHead();
-  devices.renderRows(devices.computeList());
+  renderTable();
   panel.renderPanel();
 }
 
@@ -96,6 +102,7 @@ export function initApp() {
   }
   shell.initShell({
     closePanel: panel.closePanel,
+    closePicker: columns.closePicker,
     layoutActions: header.layoutActions,
     positionFiltersPopover: filters.positionFiltersPopover,
     resetHistory: history.resetHistory,
@@ -121,6 +128,7 @@ export function initApp() {
     inCurrentView: filters.inCurrentView,
     indexChanges: notices.indexChanges,
     isWatchingScan: network.isWatchingScan,
+    loadColumns: columns.loadColumns,
     loadHomes: filters.loadHomes,
     loadLan: network.loadLan,
     matchesFilters: filters.matchesFilters,
@@ -137,12 +145,18 @@ export function initApp() {
     validExclusions: filters.validExclusions,
     watchScan: network.watchScan,
   });
+  columns.initColumns({
+    columnChoices: devices.columnChoices,
+    refreshStatus: devices.refreshStatus,
+    renderTable,
+  });
   filters.initFilters({
     closeMoreMenu: header.closeMoreMenu,
     closePanel: panel.closePanel,
     computeList: devices.computeList,
     focusPanelPage: panel.focusPanelPage,
     groupedRows: devices.groupedRows,
+    loadColumns: columns.loadColumns,
     loadDevices: devices.loadDevices,
     render,
     renderHead: devices.renderHead,
@@ -201,7 +215,7 @@ export function initApp() {
       panel.renderPanel();
     } else {
       appState.tableKeysVisible = !appState.tableKeysVisible;
-      devices.renderHead(); devices.renderRows(devices.computeList());
+      renderTable();
       $("thead").querySelector("[data-key-toggle]").focus({ preventScroll: true });
     }
   });
@@ -217,6 +231,9 @@ export function initApp() {
     if (e.key === "Escape" && document.querySelector("dialog[open]")) return;
     if (e.key === "Escape" && !$("filtersPopover").classList.contains("hidden")) {
       e.preventDefault(); e.stopPropagation(); filters.closeFilters(true); return;
+    }
+    if (e.key === "Escape" && columns.pickerOpen()) {
+      e.preventDefault(); e.stopPropagation(); columns.closePicker(true); return;
     }
     if (e.key === "Escape") {
       if (appState.selectionMode && !appState.panelPage) { e.preventDefault(); filters.setSelectionMode(false); }

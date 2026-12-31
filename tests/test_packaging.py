@@ -53,7 +53,7 @@ def test_backups_leave_out_the_login_and_device_keys_but_keep_history():
     assert all(excluded(name) for name in ("session.json", "devices.cache", "lan.cache", "cache.key"))
     # The history docs recover a damaged history from a backup.
     assert not any(excluded(name) for name in (
-        "change-history.enc", "history.key", "device-preferences.json", "options.json"))
+        "change-history.enc", "history.key", "device-preferences.json", "table-columns.json", "options.json"))
 
 
 def test_docker_build_leaves_out_python_caches_in_every_folder():

@@ -3,7 +3,7 @@ import { $, views } from "../shared/dom.js";
 import { appState } from "../shared/state.js";
 
 // Cross-feature actions are connected by app.js.
-let closePanel, layoutActions, positionFiltersPopover, resetHistory;
+let closePanel, closePicker, layoutActions, positionFiltersPopover, resetHistory;
 
 function show(name) {
   for (const k in views) views[k].classList.toggle("hidden", k !== name);
@@ -16,7 +16,7 @@ function show(name) {
   // session does not.
   if (name === "login" || name === "qr") {
     resetHistory();
-    closePanel(); appState.collapsedGateways.clear(); appState.filteredCollapsedGateways.clear();
+    closePicker(); closePanel(); appState.collapsedGateways.clear(); appState.filteredCollapsedGateways.clear();
   }
 }
 
@@ -30,7 +30,7 @@ let initialized = false;
 function initShell(actions = {}) {
   if (initialized) return;
   initialized = true;
-  ({ closePanel, layoutActions, positionFiltersPopover, resetHistory } = actions);
+  ({ closePanel, closePicker, layoutActions, positionFiltersPopover, resetHistory } = actions);
 
 }
 

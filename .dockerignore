@@ -40,6 +40,7 @@ session.json
 devices.cache
 lan.cache
 device-preferences.json
+table-columns.json
 update-check.json
 change-history.enc
 change-history.enc.lock

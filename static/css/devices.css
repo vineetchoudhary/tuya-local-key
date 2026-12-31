@@ -37,6 +37,13 @@
 .filter-selection { display: grid; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .filter-selection button { width: 100%; padding: 8px 10px; text-align: left; font-size: 13px; }
 .filter-reset { font-size: 12px; white-space: nowrap; color: var(--muted); }
+/* The column picker, opened from the end of the table's heading */
+.columns-popover { width: 220px; }
+.columns-popover .home-hint { text-wrap: balance; }
+.columns-popover .filter-popover-head { justify-content: space-between; margin-bottom: 8px; }
+.filter-popover .column-choice { display: flex; align-items: center; gap: 9px; margin: 0 -6px; padding: 6px;
+  border-radius: 6px; color: var(--fg); font-weight: 500; cursor: pointer; }
+.column-choice:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .view-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-left: auto; }
 .view-actions.hidden { display: none; }
 .home-hint { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
@@ -72,6 +79,11 @@ th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--bor
 th { background: var(--card); font-weight: 600; color: var(--muted); }
 /* Only the device list has sticky headings; panel tables scroll as whole rows. */
 .table-scroll th { position: sticky; top: 0; }
+/* The end of the heading stays in view, so the column picker is always at hand. A heading that runs under it
+   fades out. That takes a gradient, because cells with collapsed borders have no shadow. */
+.table-scroll th.details-col { right: 0; }
+.table-scroll th.details-col::before { content: ""; position: absolute; inset: 0 100% 0 auto; width: 18px;
+  background: linear-gradient(to right, transparent, var(--card)); pointer-events: none; }
 th.sortable { cursor: pointer; user-select: none; }
 th.sortable:hover { color: var(--fg); }
 th.active { color: var(--fg); }
@@ -129,8 +141,8 @@ tbody:not(.selection-mode) tr.selected, tbody tr.bulk-selected { background: col
 .gateway-count { cursor: help; }
 .sub-device-row td.name-col { padding-left: 36px; }
 th.select-col, td.select-col { width: 38px; min-width: 38px; padding: 9px 10px; }
-.select-col input { width: 16px; height: 16px; margin: 0; vertical-align: middle; accent-color: var(--accent); cursor: pointer; }
-.select-col input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.select-col input, .column-choice input { width: 16px; height: 16px; margin: 0; vertical-align: middle; accent-color: var(--accent); cursor: pointer; }
+.select-col input:focus-visible, .column-choice input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .select-col input:disabled { cursor: default; }
 tr.missing-device { cursor: default; }
 tbody.selection-mode tr.missing-device { cursor: pointer; }

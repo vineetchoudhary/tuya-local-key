@@ -8,6 +8,7 @@
   pages.py     the page, its files, the app icon, and update checks
   accounts.py  login state, QR login and logout
   devices.py   the device list and device exclusions
+  columns.py   which columns of the device table are hidden
   history.py   change history
   lan.py       network scans and current values
   support.py   support reports
